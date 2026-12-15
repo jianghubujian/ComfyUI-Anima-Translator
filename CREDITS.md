@@ -1,6 +1,6 @@
-# 来源与许可 / Credits & Licenses
+﻿# 来源与许可 / Credits & Licenses
 
-本项目代码（`__init__.py`、`engine.py`、`web/`、`tools/`）以 MIT 许可发布。
+本项目代码（`__init__.py`、`engine.py`、`js/`、`tools/`）以 MIT 许可发布。
 `dict_zh.json` / `dict_words.json` 是多个来源汇总整理的词库，各来源及其许可如下。
 
 ## 1. 本项目手写内容（MIT）

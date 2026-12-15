@@ -1,4 +1,4 @@
-"""ComfyUI-Anima-Translator
+﻿"""ComfyUI-Anima-Translator
 
 中文画面描述 → 提示词（离线词典 / 规则引擎 + 工作流 CLIP 大模型兜底翻译）
 
@@ -379,6 +379,6 @@ NODE_DISPLAY_NAME_MAPPINGS = {
     "AnimaTextDisplay": "Anima 文本预览",
 }
 
-WEB_DIRECTORY = "./web"
+WEB_DIRECTORY = "./js"
 
 __all__ = ["NODE_CLASS_MAPPINGS", "NODE_DISPLAY_NAME_MAPPINGS", "WEB_DIRECTORY"]

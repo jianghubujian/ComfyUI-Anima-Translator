@@ -1,4 +1,4 @@
-# ComfyUI-Anima-Translator
+﻿# ComfyUI-Anima-Translator
 
 面向 [Anima](https://huggingface.co/) 模型的提示词翻译节点：把中文画面描述翻成 Danbooru 标签（正面 + 负面），**纯离线**；先查本地词典，翻不出来的残片再交给工作流里的 CLIP 大模型（如 Qwen3-0.6B）补译。附带 LoRA 触发词面板和一个可直接运行的简单 Anima 工作流。
 
@@ -26,7 +26,7 @@ git clone https://github.com/jianghubujian/ComfyUI-Anima-Translator.git
 
 下载仓库 ZIP，解压到 `ComfyUI/custom_nodes/`，确保文件夹名为 `ComfyUI-Anima-Translator`。
 
-装完后重启 ComfyUI，刷新页面（Ctrl+F5）即可在节点搜索里看到「Anima/翻译」分类。
+装完后重启 ComfyUI，即可在节点搜索里看到「Anima/翻译」分类。
 
 > 不需要额外模型。大模型补译复用你工作流里已有的 CLIP（Anima 的 `qwen_3_06b_base`，或 MOSS 的 `qwen3.5_9b`），不额外下载任何东西。
 
@@ -155,7 +155,7 @@ ComfyUI-Anima-Translator/
 ├── engine.py                   翻译引擎（词典匹配 + 规则）
 ├── dict_zh.json                主词库
 ├── dict_words.json             兜底词表
-├── web/anima_translator_ui.js  节点按钮、LoRA 面板、控件与插槽中文名
+├── js/anima_translator_ui.js   节点按钮、LoRA 面板、控件与插槽中文名
 ├── examples/anima翻译器-示例工作流.json
 ├── tools/                      词库导入脚本、示例工作流生成脚本（含本机路径，仅供参考）
 ├── README.md
