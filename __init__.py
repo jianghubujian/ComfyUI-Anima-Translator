@@ -1,0 +1,494 @@
+"""ComfyUI-Anima-Translator
+
+中文画面描述 → 提示词（离线词典 / 规则引擎 + 工作流 CLIP 大模型兜底翻译）
+
+节点：
+  AnimaPromptTranslator    翻译，输出 positive / negative / report 三段文本
+  AnimaTranslateAndEncode  翻译并直接编码成 CONDITIONING（正 + 负）
+  AnimaLoRAParser          读 LoRA 文件头，输出触发词与训练标签
+
+词典与引擎来自 Anima 提示词翻译器 v1.9（dict_zh.json / dict_words.json / engine.py）。
+"""
+
+import importlib.util
+import json
+import os
+import re
+import struct
+
+import folder_paths
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+_spec = importlib.util.spec_from_file_location(
+    "anima_translator_engine", os.path.join(HERE, "engine.py"))
+ENGINE = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(ENGINE)
+
+CATEGORY = "Anima/翻译"
+
+# ------------------------------------------------------------------ LLM 提示词
+
+_LLM_PROMPT_SFW = """把中文画面描述翻成英文 Danbooru 标签。只翻译用户给的中文，只输出英文标签，用英文逗号分隔，不要解释，不要照抄例子内容。
+例子：
+中文：一个穿红裙的女孩在雪地里跳舞
+英文：1girl, red dress, dancing, snow, outdoors
+中文：{text}
+英文："""
+
+_LLM_PROMPT_NSFW = """把中文画面描述翻成英文 Danbooru 标签，允许 NSFW。只翻译用户给的中文，只输出英文标签，用英文逗号分隔，不要解释，不要照抄例子内容。
+露骨内容使用标准标签（nude, nipples, pussy, spread legs, sex 等），不要用代称。
+例子：
+中文：泳池边的少女，白色比基尼，趴着，脸红
+英文：1girl, solo, white bikini, on stomach, prone, poolside, blush
+中文：{text}
+英文："""
+
+# 代词 → Danbooru 写法
+_ALIAS = {
+    "she": "1girl", "her": "1girl", "a girl": "1girl", "the girl": "1girl", "girl": "1girl",
+    "woman": "1girl", "he": "1boy", "him": "1boy", "a boy": "1boy", "boy": "1boy",
+    "man": "1boy",
+}
+
+
+# ------------------------------------------------------------------ LLM 调用
+
+def _generate_with_clip(clip, prompt, max_tokens=100, temperature=0.3, seed=0):
+    """用工作流里的 CLIP（Qwen3 等文本编码器）生成一段文本。"""
+    tokens = clip.tokenize(prompt)
+    ids = clip.generate(
+        tokens,
+        do_sample=temperature > 0.01,
+        max_length=max_tokens,
+        temperature=max(temperature, 0.01),
+        top_k=40,
+        top_p=0.9,
+        min_p=0.05,
+        repetition_penalty=1.05,
+        seed=seed,
+    )
+    return clip.decode(ids)
+
+
+def _parse_llm_tags(raw):
+    """从模型输出中提取英文标签。
+
+    只取第一条有效行：小模型常会在答完之后继续续写示例，取最后一行会把示例内容带进来。
+    """
+    if not raw:
+        return []
+    raw = re.sub(r"(?s)<think>.*?</think>", "", raw)
+    raw = re.sub(r"(?s)<思考>.*?</思考>", "", raw).replace("</think>", "").strip()
+
+    text = ""
+    for ln in raw.splitlines():
+        ln = ln.strip()
+        if not ln:
+            continue
+        ln = re.sub(r"^(英文|English|tags|Tags)\s*[:：]\s*", "", ln)
+        if ln.startswith("中文"):
+            break
+        if re.search(r"[A-Za-z]", ln):
+            text = ln
+            break
+    if not text:
+        return []
+
+    out = []
+    for tok in re.split(r"[,，;；\n]+", text):
+        t = re.sub(r"\s+", " ", tok.strip()).strip(".。 ").strip()
+        if not t or len(t) > 60:
+            continue
+        if re.search(r"[\u4e00-\u9fff]", t):
+            continue
+        if not re.search(r"[A-Za-z]", t):
+            continue
+        low = t.lower()
+        low = _ALIAS.get(low, low)
+        if low not in out:
+            out.append(low)
+    return out[:40]
+
+
+_WEIGHT_WRAP = re.compile(r"^\((.+):\d+(?:\.\d+)?\)$")
+
+
+def _base_tag(tag):
+    """把 (tag:1.2) 归一成 tag，用于去重比较。"""
+    t = tag.strip()
+    m = _WEIGHT_WRAP.match(t)
+    if m:
+        t = m.group(1)
+    return t.replace("\\", "").strip().lower()
+
+
+def _merge_tags(pos, new_tags, weights):
+    if not new_tags:
+        return pos
+    seg = ", ".join(new_tags)
+    if weights:
+        seg = ENGINE.apply_weights(seg)
+    parts = [p.strip() for p in (pos + ", " + seg).split(",") if p.strip()]
+    # 已有标签优先：按基础标签名去重，避免 (1girl:1.1) 重复两次
+    seen, kept = set(), []
+    for p in parts:
+        base = _base_tag(p)
+        if base in seen:
+            continue
+        seen.add(base)
+        kept.append(p)
+    kept = ENGINE.dedupe_synonyms(kept)
+    return ", ".join(kept)
+
+
+def _translate_full(text, nsfw, weights, use_llm, llm_mode,
+                    max_tokens, temperature, seed, clip=None, llm_prompt=""):
+    """词典翻译 →（可选）CLIP 大模型补翻译 → 返回 (正面, 负面, 报告)。"""
+    res = ENGINE.translate(text, nsfw, weights)
+    pos, neg = res["positive"], res["negative"]
+    notes = [f"词条命中 {res.get('hits', 0)}"]
+    if res.get("details"):
+        notes.append(f"细节 {len(res['details'])}")
+    if res.get("composites"):
+        notes.append(f"扩写 {len(res['composites'])}")
+
+    if use_llm:
+        if clip is None:
+            notes.append("LLM 开启但未连接 CLIP")
+        else:
+            if llm_mode == "整句补充":
+                target = text
+            else:
+                target = "，".join(res.get("untranslated") or [])
+            if not target.strip():
+                notes.append("没有残片，跳过 LLM")
+            else:
+                tpl = (llm_prompt.strip() if llm_prompt and llm_prompt.strip()
+                       else (_LLM_PROMPT_NSFW if nsfw else _LLM_PROMPT_SFW))
+                prompt = tpl.replace("{text}", target) if "{text}" in tpl else (tpl.rstrip() + "\n" + target)
+                try:
+                    raw = _generate_with_clip(
+                        clip, prompt, max_tokens, temperature, seed)
+                    tags = _parse_llm_tags(raw)
+                    if tags:
+                        pos = _merge_tags(pos, tags, weights)
+                        notes.append(f"LLM +{len(tags)} 标签")
+                    else:
+                        notes.append("LLM 输出无可用标签")
+                    notes.append("原样: " + re.sub(r"\s+", " ", raw)[:70])
+                except Exception as exc:  # noqa: BLE001
+                    notes.append("LLM 失败: " + str(exc)[:140])
+
+    return pos, neg, " | ".join(notes)
+
+
+# ------------------------------------------------------------------ 节点 1：只翻译
+
+class AnimaPromptTranslator:
+    @classmethod
+    def INPUT_TYPES(cls):
+        return {
+            "required": {
+                "text": ("STRING", {"multiline": True, "default": "", "dynamicPrompts": False}),
+                "nsfw": ("BOOLEAN", {"default": False}),
+                "weights": ("BOOLEAN", {"default": True}),
+                "use_llm": ("BOOLEAN", {"default": True}),
+                "llm_mode": (["仅未识别片段", "整句补充"], {"default": "仅未识别片段"}),
+                "max_tokens": ("INT", {"default": 100, "min": 16, "max": 512}),
+                "temperature": ("FLOAT", {"default": 0.3, "min": 0.0, "max": 1.5, "step": 0.05}),
+                "seed": ("INT", {"default": 0, "min": 0, "max": 0xFFFFFFFF}),
+            },
+            "optional": {
+                "clip": ("CLIP", {"force_input": True}),
+                "llm_prompt": ("STRING", {"multiline": True, "default": "", "dynamicPrompts": False}),
+            },
+        }
+
+    RETURN_TYPES = ("STRING", "STRING", "STRING")
+    RETURN_NAMES = ("positive", "negative", "report")
+    FUNCTION = "run"
+    CATEGORY = CATEGORY
+
+    def run(self, text, nsfw, weights, use_llm, llm_mode,
+            max_tokens, temperature, seed, clip=None, llm_prompt=""):
+        pos, neg, report = _translate_full(
+            text, nsfw, weights, use_llm, llm_mode,
+            max_tokens, temperature, seed, clip, llm_prompt)
+        return (pos, neg, report)
+
+
+# ------------------------------------------------------------------ 节点 2：翻译并编码
+
+class AnimaTranslateAndEncode:
+    @classmethod
+    def INPUT_TYPES(cls):
+        return {
+            "required": {
+                "clip": ("CLIP",),
+                "text": ("STRING", {"multiline": True, "default": "", "dynamicPrompts": False}),
+                "nsfw": ("BOOLEAN", {"default": False}),
+                "weights": ("BOOLEAN", {"default": True}),
+                "use_llm": ("BOOLEAN", {"default": True}),
+                "llm_mode": (["仅未识别片段", "整句补充"], {"default": "仅未识别片段"}),
+                "max_tokens": ("INT", {"default": 100, "min": 16, "max": 512}),
+                "temperature": ("FLOAT", {"default": 0.3, "min": 0.0, "max": 1.5, "step": 0.05}),
+                "seed": ("INT", {"default": 0, "min": 0, "max": 0xFFFFFFFF}),
+                "llm_prompt": ("STRING", {"multiline": True, "default": "", "dynamicPrompts": False}),
+            },
+        }
+
+    RETURN_TYPES = ("CONDITIONING", "CONDITIONING", "STRING", "STRING")
+    RETURN_NAMES = ("positive", "negative", "positive_text", "report")
+    FUNCTION = "run"
+    CATEGORY = CATEGORY
+
+    def run(self, clip, text, nsfw, weights, use_llm, llm_mode,
+            max_tokens, temperature, seed, llm_prompt=""):
+        pos_text, neg_text, report = _translate_full(
+            text, nsfw, weights, use_llm, llm_mode,
+            max_tokens, temperature, seed, clip, llm_prompt)
+        pos_cond = clip.encode_from_tokens_scheduled(clip.tokenize(pos_text))
+        neg_cond = clip.encode_from_tokens_scheduled(clip.tokenize(neg_text))
+        return (pos_cond, neg_cond, pos_text, report)
+
+
+# ------------------------------------------------------------------ 节点 3：LoRA 解析
+
+def _read_lora_header(path):
+    with open(path, "rb") as f:
+        n = struct.unpack("<Q", f.read(8))[0]
+        if n <= 0 or n > 50 * 1024 * 1024:
+            raise ValueError("头长度异常，可能不是 safetensors")
+        header = json.loads(f.read(n).decode("utf-8", "ignore"))
+    meta = header.get("__metadata__") or {}
+    tensors = [k for k in header if k != "__metadata__"]
+    return meta, tensors
+
+
+class AnimaLoRAParser:
+    @classmethod
+    def INPUT_TYPES(cls):
+        try:
+            loras = folder_paths.get_filename_list("loras") or ["(无)"]
+        except Exception:
+            loras = ["(无)"]
+        return {
+            "required": {
+                "lora_name": (loras,),
+                "add_to_dict": ("BOOLEAN", {"default": False}),
+            },
+        }
+
+    RETURN_TYPES = ("STRING", "STRING", "STRING")
+    RETURN_NAMES = ("trigger", "top_tags", "report")
+    FUNCTION = "run"
+    CATEGORY = CATEGORY
+
+    def run(self, lora_name, add_to_dict=False):
+        path = folder_paths.get_full_path("loras", lora_name)
+        if not path or not os.path.exists(path):
+            return ("", "", "未找到 LoRA 文件")
+
+        try:
+            meta, tensors = _read_lora_header(path)
+        except Exception as exc:  # noqa: BLE001
+            return ("", "", "解析失败: " + str(exc))
+
+        base = (meta.get("ss_sd_model_name") or meta.get("base_model")
+                or meta.get("lora_base_model") or "")
+        b = str(base).lower()
+        arch = "MOSS" if ("moss" in b or meta.get("ss_base_model_version") == "moss") else (
+            "anima" if ("anima" in b or meta.get("ss_base_model_version") == "anima") else "未知")
+
+        triggers = []
+        for key in ("trigger_word", "modelspec.title", "ss_output_name"):
+            v = meta.get(key)
+            if v and str(v) not in triggers:
+                triggers.append(str(v))
+
+        freq = {}
+        tf = meta.get("ss_tag_frequency")
+        if tf:
+            try:
+                for _bucket, tags in json.loads(tf).items():
+                    for t, c in tags.items():
+                        freq[t] = freq.get(t, 0) + c
+            except Exception:
+                pass
+        top = [t for t, _ in sorted(freq.items(), key=lambda x: -x[1])[:24]]
+        char_tags = [t for t in top if "(" in t or "\\(" in t]
+
+        trigger_str = ", ".join(triggers) if triggers else (char_tags[0] if char_tags else "")
+        tags_str = ", ".join(top[:12])
+
+        report = (f"架构 {arch} | 底模 {base or '未知'} | "
+                  f"rank {meta.get('ss_network_dim') or meta.get('lora_rank') or '?'} | "
+                  f"alpha {meta.get('ss_network_alpha') or '?'} | 张量 {len(tensors)} | "
+                  f"{round(os.path.getsize(path) / 1024 / 1024, 1)} MB")
+
+        if add_to_dict:
+            tag = char_tags[0] if char_tags else (triggers[0] if triggers else "")
+            if tag:
+                alias = os.path.splitext(os.path.basename(lora_name))[0].replace("_", " ").strip()
+                r = ENGINE.add_alias(alias, tag)
+                report += " | 入库: " + ("成功" if r.get("added") else f"跳过({r.get('reason')})")
+
+        return (trigger_str, tags_str, report)
+
+
+# ------------------------------------------------------------------ LoRA 数据接口（给前端按钮用）
+
+def _explain(tag):
+    """查中文释义。先精确匹配（含/不含转义反斜杠），找不到再退回模糊匹配。
+
+    词库合并到 6 万条后，ENGINE.explain_tag 的子串兜底容易误配
+    （例如 zhuang fangyi \\(arknights\\) 被某个长 tag 的子串吃掉），所以这里自己查。
+    """
+    t = str(tag).lower().strip()
+    table = getattr(ENGINE, "TAG_CN", {}) or {}
+    for cand in (t, t.replace("\\", ""), t.replace("\\", "").replace("_", " "),
+                 t.replace("_", " ")):
+        v = table.get(cand)
+        if v:
+            return v
+    return ENGINE.explain_tag(tag)
+
+
+def _lora_payload(lora_name):
+    """解析 LoRA 文件头，返回给前端面板用的 JSON。"""
+    path = folder_paths.get_full_path("loras", lora_name)
+    if not path or not os.path.exists(path):
+        return {"error": "未找到 LoRA 文件"}
+
+    try:
+        meta, tensors = _read_lora_header(path)
+    except Exception as exc:  # noqa: BLE001
+        return {"error": "解析失败: " + str(exc)}
+
+    base = (meta.get("ss_sd_model_name") or meta.get("base_model")
+            or meta.get("lora_base_model") or "")
+    b = str(base).lower()
+    if "moss" in b or meta.get("ss_base_model_version") == "moss":
+        arch = "MOSS"
+    elif "anima" in b or meta.get("ss_base_model_version") == "anima":
+        arch = "anima"
+    else:
+        arch = "未知"
+
+    triggers = []
+    for key in ("trigger_word", "modelspec.title", "ss_output_name"):
+        v = meta.get(key)
+        if v and str(v) not in triggers:
+            triggers.append(str(v))
+
+    freq = {}
+    tf = meta.get("ss_tag_frequency")
+    if tf:
+        try:
+            for _bucket, tags in json.loads(tf).items():
+                for t, c in tags.items():
+                    freq[t] = freq.get(t, 0) + c
+        except Exception:
+            pass
+    top = [t for t, _ in sorted(freq.items(), key=lambda x: -x[1])[:24]]
+    char_tags = [t for t in top if "(" in t or "\\(" in t]
+
+    return {
+        "name": lora_name,
+        "arch": arch,
+        "base": base,
+        "rank": str(meta.get("ss_network_dim") or meta.get("lora_rank") or ""),
+        "alpha": str(meta.get("ss_network_alpha") or ""),
+        "tensor_count": len(tensors),
+        "size_mb": round(os.path.getsize(path) / 1024 / 1024, 1),
+        "triggers": triggers,
+        "char_tags": char_tags,
+        "top_tags": top,
+        "explained": [{"tag": t, "cn": _explain(t)} for t in top[:16]],
+        "has_meta": bool(triggers or top),
+    }
+
+
+def _register_routes():
+    """把 LoRA 列表 / 解析结果暴露给前端面板。"""
+    try:
+        from aiohttp import web
+        from server import PromptServer
+    except Exception:
+        return
+
+    routes = PromptServer.instance.routes
+
+    def _dumps(obj):
+        return json.dumps(obj, ensure_ascii=False)
+
+    @routes.get("/anima-translator/loras")
+    async def _api_loras(request):
+        try:
+            names = folder_paths.get_filename_list("loras")
+        except Exception:
+            names = []
+        return web.json_response({"loras": names}, dumps=_dumps)
+
+    @routes.get("/anima-translator/lora")
+    async def _api_lora(request):
+        name = request.query.get("name", "")
+        return web.json_response(_lora_payload(name), dumps=_dumps)
+
+    @routes.post("/anima-translator/add_alias")
+    async def _api_add_alias(request):
+        try:
+            body = await request.json()
+        except Exception:
+            body = {}
+        alias = str(body.get("alias") or "").strip()
+        tag = str(body.get("tag") or "").strip()
+        if not alias or not tag:
+            return web.json_response({"added": False, "reason": "参数不全"}, dumps=_dumps)
+        res = ENGINE.add_alias(alias, tag)
+        return web.json_response(res, dumps=_dumps)
+
+
+_register_routes()
+
+
+# ------------------------------------------------------------------ 节点 4：文本预览（输出节点）
+
+class AnimaTextDisplay:
+    @classmethod
+    def INPUT_TYPES(cls):
+        return {
+            "required": {
+                "text": ("STRING", {"forceInput": True, "multiline": True}),
+                "label": ("STRING", {"default": "结果", "multiline": False}),
+            },
+        }
+
+    RETURN_TYPES = ()
+    FUNCTION = "run"
+    OUTPUT_NODE = True
+    CATEGORY = CATEGORY
+
+    def run(self, text, label="结果"):
+        return {"ui": {"text": [label + ":\n" + text]}}
+
+
+# ------------------------------------------------------------------ 注册
+
+NODE_CLASS_MAPPINGS = {
+    "AnimaPromptTranslator": AnimaPromptTranslator,
+    "AnimaTranslateAndEncode": AnimaTranslateAndEncode,
+    "AnimaLoRAParser": AnimaLoRAParser,
+    "AnimaTextDisplay": AnimaTextDisplay,
+}
+
+NODE_DISPLAY_NAME_MAPPINGS = {
+    "AnimaPromptTranslator": "Anima 提示词翻译器",
+    "AnimaTranslateAndEncode": "Anima 翻译并编码",
+    "AnimaLoRAParser": "Anima LoRA 解析",
+    "AnimaTextDisplay": "Anima 文本预览",
+}
+
+WEB_DIRECTORY = "./web"
+
+__all__ = ["NODE_CLASS_MAPPINGS", "NODE_DISPLAY_NAME_MAPPINGS", "WEB_DIRECTORY"]

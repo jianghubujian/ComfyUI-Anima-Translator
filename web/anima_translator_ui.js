@@ -1,0 +1,317 @@
+/**
+ * Anima 提示词翻译器 —— LoRA 触发词面板
+ *
+ * 在 AnimaPromptTranslator / AnimaTranslateAndEncode 节点上加一个按钮
+ * 「📦 选择 LoRA」，点开列出 loras 目录里的全部 LoRA，
+ * 选中后读取训练元数据，展示触发词与训练标签（带中文释义），点击即可插入提示词。
+ *
+ * 数据接口（Python 侧注册）：
+ *   GET  /anima-translator/loras            LoRA 文件列表
+ *   GET  /anima-translator/lora?name=...    单个 LoRA 的触发词 / 训练标签
+ *   POST /anima-translator/add_alias        写入词库
+ */
+
+import { app } from "../../scripts/app.js";
+import { api } from "../../scripts/api.js";
+
+const NODE_TYPES = new Set([
+  "AnimaPromptTranslator", "AnimaTranslateAndEncode", "AnimaLoRAParser", "AnimaTextDisplay",
+]);
+const BUTTON_TYPES = new Set(["AnimaPromptTranslator", "AnimaTranslateAndEncode"]);
+const API = "/anima-translator";
+
+// 节点控件的中文显示名（只改 label，不改 name —— name 是工作流契约）
+const WIDGET_LABELS = {
+  text: "中文描述",
+  nsfw: "18+ 模式",
+  weights: "标签加权",
+  use_llm: "大模型补翻译",
+  llm_mode: "翻译模式",
+  max_tokens: "最大 Token",
+  temperature: "温度",
+  seed: "种子",
+  llm_prompt: "自定义提示词模板",
+  lora_name: "选择 LoRA",
+  add_to_dict: "同时写入词库",
+  label: "显示标题",
+};
+
+const WIDGET_TIPS = {
+  text: "输入中文画面描述",
+  nsfw: "打开后启用 NSFW 词条与提示词模板",
+  weights: "输出 (tag:1.2) 权重写法",
+  use_llm: "词库翻不出的残片交给工作流里的 CLIP 大模型翻译",
+  llm_mode: "仅未识别片段：只翻词库没翻出的部分；整句补充：整句都发给大模型",
+  max_tokens: "大模型最多生成多少 token",
+  temperature: "0 为固定输出，越大越发散",
+  seed: "大模型采样种子，固定值可复现",
+  llm_prompt: "留空用内置模板，可用 {text} 占位",
+  lora_name: "从 loras 目录选一个 LoRA",
+  add_to_dict: "把文件名作为别名写进词库",
+};
+
+const CSS = `
+.at-mask{position:fixed;inset:0;background:rgba(0,0,0,.55);z-index:10000;display:flex;align-items:center;justify-content:center;}
+.at-panel{width:min(860px,94vw);height:min(720px,90vh);display:flex;flex-direction:column;
+  background:var(--comfy-menu-bg,#1e1e1e);color:var(--fg-color,#ddd);
+  border:1px solid var(--border-color,#444);border-radius:10px;overflow:hidden;font-size:13px;}
+.at-head{display:flex;align-items:center;gap:10px;padding:10px 14px;border-bottom:1px solid var(--border-color,#444);}
+.at-head h3{margin:0;font-size:14px;font-weight:600;color:#e8c98a;}
+.at-note{flex:1;font-size:12px;color:#9a9a9a;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+.at-btn{border:1px solid var(--border-color,#555);background:transparent;color:var(--fg-color,#ccc);
+  border-radius:7px;padding:6px 12px;cursor:pointer;font-size:12px;}
+.at-btn:hover{border-color:#d9b36c;color:#e8c98a;}
+.at-bar{display:flex;gap:8px;padding:10px 14px;border-bottom:1px solid var(--border-color,#333);}
+.at-bar input{flex:1;background:#0f1114;color:#ddd;border:1px solid var(--border-color,#444);border-radius:7px;padding:6px 10px;font-size:12px;outline:none;}
+.at-bar input:focus{border-color:#d9b36c;}
+.at-bar select{flex:1;background:#0f1114;color:#ddd;border:1px solid var(--border-color,#444);border-radius:7px;padding:6px 8px;font-size:12px;}
+.at-info{padding:8px 14px;font-size:12px;color:#9a9a9a;border-bottom:1px solid var(--border-color,#333);}
+.at-info b{color:#d8d8d8;font-weight:500;}
+.at-body{flex:1;overflow:auto;padding:10px 14px;display:flex;flex-direction:column;gap:12px;}
+.at-sec{border:1px solid var(--border-color,#3a3a3a);border-radius:8px;padding:8px 10px;}
+.at-sec-hd{display:flex;align-items:center;gap:8px;margin-bottom:6px;}
+.at-sec-hd .t{font-weight:600;color:#e8c98a;font-size:12.5px;flex:1;}
+.at-chips{display:flex;flex-wrap:wrap;gap:6px;}
+.at-chip{border:1px solid var(--border-color,#555);background:rgba(255,255,255,.04);color:#ddd;
+  border-radius:6px;padding:4px 9px;cursor:pointer;font-size:12px;line-height:1.35;text-align:left;}
+.at-chip:hover{border-color:#d9b36c;color:#ffe3a3;}
+.at-chip i{display:block;font-style:normal;font-size:11px;color:#9a9a9a;margin-top:1px;}
+.at-empty{font-size:12px;color:#8a8a8a;}
+`;
+
+function injectCSS() {
+  if (document.getElementById("at-style")) return;
+  const s = document.createElement("style");
+  s.id = "at-style";
+  s.textContent = CSS;
+  document.head.appendChild(s);
+}
+
+function escapeHtml(s) {
+  return String(s == null ? "" : s).replace(/[&<>"']/g, (c) => ({
+    "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
+  }[c]));
+}
+
+function appendToNode(node, text) {
+  if (!text) return;
+  const w = (node.widgets || []).find((w) => w.name === "text");
+  if (!w) return;
+  const cur = String(w.value || "").trim();
+  w.value = cur ? cur.replace(/[\s,，]+$/, "") + ", " + text : String(text);
+  try { if (typeof w.callback === "function") w.callback(w.value); } catch (e) { /* ignore */ }
+  node.setDirtyCanvas(true, true);
+  if (app.graph) app.graph.setDirtyCanvas(true, true);
+}
+
+let maskEl = null;
+
+function closePanel() {
+  if (maskEl) {
+    maskEl.remove();
+    maskEl = null;
+  }
+}
+
+async function openPanel(node) {
+  injectCSS();
+  closePanel();
+
+  const mask = document.createElement("div");
+  mask.className = "at-mask";
+  mask.innerHTML = `
+    <div class="at-panel">
+      <div class="at-head">
+        <h3>LoRA 触发词</h3>
+        <span class="at-note" id="at-note">读取中…</span>
+        <button class="at-btn" id="at-close">关闭</button>
+      </div>
+      <div class="at-bar">
+        <input id="at-search" placeholder="筛选 LoRA 文件名…" />
+        <select id="at-select"></select>
+      </div>
+      <div class="at-info" id="at-info"></div>
+      <div class="at-body" id="at-body"></div>
+    </div>`;
+  document.body.appendChild(mask);
+  maskEl = mask;
+
+  const $ = (id) => mask.querySelector("#" + id);
+  $("at-close").onclick = closePanel;
+  mask.addEventListener("click", (e) => { if (e.target === mask) closePanel(); });
+  const onKey = (e) => { if (e.key === "Escape") { closePanel(); document.removeEventListener("keydown", onKey); } };
+  document.addEventListener("keydown", onKey);
+
+  // ---- 列表 ----
+  let all = [];
+  try {
+    const r = await api.fetchApi(API + "/loras", { cache: "no-store" });
+    const j = await r.json();
+    all = j.loras || [];
+  } catch (e) {
+    $("at-note").textContent = "读取 LoRA 列表失败";
+    return;
+  }
+  if (!all.length) {
+    $("at-note").textContent = "loras 目录为空";
+    return;
+  }
+
+  const sel = $("at-select");
+  const fill = (kw) => {
+    const k = (kw || "").toLowerCase();
+    const list = all.filter((n) => !k || n.toLowerCase().includes(k));
+    sel.innerHTML = list.map((n) =>
+      `<option value="${escapeHtml(n)}">${escapeHtml(n.split(/[\\/]/).pop())}</option>`).join("");
+  };
+  fill("");
+  $("at-search").addEventListener("input", () => { fill($("at-search").value); loadLora(); });
+  sel.addEventListener("change", () => loadLora());
+
+  function chip(tag, cn) {
+    const b = document.createElement("button");
+    b.className = "at-chip";
+    b.innerHTML = `${escapeHtml(tag)}${cn ? `<i>${escapeHtml(cn)}</i>` : ""}`;
+    b.title = "点击插入到提示词";
+    b.onclick = () => appendToNode(node, tag);
+    return b;
+  }
+
+  function section(title, items, note) {
+    // items: [{tag, cn}] 或 [{tag}]
+    const sec = document.createElement("div");
+    sec.className = "at-sec";
+    const hd = document.createElement("div");
+    hd.className = "at-sec-hd";
+    hd.innerHTML = `<span class="t">${escapeHtml(title)}</span>` +
+      `<button class="at-btn" data-act="all">全部插入</button>`;
+    sec.appendChild(hd);
+
+    const chips = document.createElement("div");
+    chips.className = "at-chips";
+    if (!items || !items.length) {
+      const e = document.createElement("span");
+      e.className = "at-empty";
+      e.textContent = note || "（无）";
+      chips.appendChild(e);
+    } else {
+      items.forEach((it) => chips.appendChild(chip(it.tag, it.cn)));
+    }
+    sec.appendChild(chips);
+
+    hd.querySelector('[data-act="all"]').onclick = () => {
+      const txt = (items || []).map((it) => it.tag).filter(Boolean).join(", ");
+      if (txt) appendToNode(node, txt);
+    };
+    return sec;
+  }
+
+  function render(d) {
+    $("at-info").innerHTML =
+      `架构 <b>${escapeHtml(d.arch)}</b> · 底模 <b>${escapeHtml(d.base || "未知")}</b> · ` +
+      `rank <b>${escapeHtml(d.rank || "?")}</b> · alpha <b>${escapeHtml(d.alpha || "?")}</b> · ` +
+      `张量 <b>${d.tensor_count}</b> · ${d.size_mb} MB`;
+
+    const body = $("at-body");
+    body.innerHTML = "";
+
+    // 触发词 = trigger_word + 角色标签
+    const trigs = [];
+    const seen = new Set();
+    [...(d.triggers || []), ...(d.char_tags || [])].forEach((t) => {
+      if (t && !seen.has(t)) { seen.add(t); trigs.push({ tag: t }); }
+    });
+    body.appendChild(section("触发词（训练预设）", trigs,
+      d.has_meta ? "（此 LoRA 没写触发词，靠下面的训练标签激活）" : "（没有训练元数据）"));
+
+    // 训练标签 + 中文
+    const tags = (d.explained || []).map((e) => ({ tag: e.tag, cn: e.cn }));
+    body.appendChild(section("训练标签（点击插入）", tags, "（没有训练标签库）"));
+
+    // 词库行
+    const sec = document.createElement("div");
+    sec.className = "at-sec";
+    sec.innerHTML = `<div class="at-sec-hd"><span class="t">写入本地词库</span></div>`;
+    const row = document.createElement("div");
+    row.className = "at-chips";
+    const btn = document.createElement("button");
+    btn.className = "at-btn";
+    btn.textContent = "把当前 LoRA 写进词库（别名 = 文件名）";
+    btn.onclick = async () => {
+      const tag = (d.char_tags && d.char_tags[0]) ||
+        (d.triggers && d.triggers[0]) ||
+        (d.top_tags && d.top_tags[0]) || "";
+      if (!tag) { $("at-note").textContent = "没有可写入的触发词"; return; }
+      const alias = d.name.split(/[\\/]/).pop().replace(/\.safetensors$/i, "")
+        .replace(/_/g, " ").trim();
+      try {
+        const r = await api.fetchApi(API + "/add_alias", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ alias, tag }),
+        });
+        const j = await r.json();
+        $("at-note").textContent = j.added
+          ? `✓ 已写入词库：${alias} → ${tag}`
+          : `· 未写入（${j.reason || "已存在"}）`;
+      } catch (e) {
+        $("at-note").textContent = "写入词库失败";
+      }
+    };
+    row.appendChild(btn);
+    sec.appendChild(row);
+    body.appendChild(sec);
+  }
+
+  async function loadLora() {
+    const name = sel.value;
+    if (!name) { $("at-body").innerHTML = ""; return; }
+    $("at-note").textContent = "解析中…";
+    let d;
+    try {
+      const r = await api.fetchApi(API + "/lora?name=" + encodeURIComponent(name), { cache: "no-store" });
+      d = await r.json();
+    } catch (e) {
+      $("at-note").textContent = "解析请求失败";
+      return;
+    }
+    if (d.error) {
+      $("at-note").textContent = d.error;
+      $("at-body").innerHTML = "";
+      return;
+    }
+    $("at-note").textContent = "";
+    render(d);
+  }
+
+  loadLora();
+}
+
+function addButton(node) {
+  if (node.__atLoraBtn) return;
+  node.__atLoraBtn = true;
+  const b = node.addWidget("button", "📦 选择 LoRA / 触发词", null, () => openPanel(node));
+  b.serialize = false;   // 按钮不写入工作流 JSON
+  b.tooltip = "选择 LoRA，提取训练集预设的触发词";
+}
+
+function localizeWidgets(node) {
+  for (const w of (node.widgets || [])) {
+    if (WIDGET_LABELS[w.name]) w.label = WIDGET_LABELS[w.name];
+    if (WIDGET_TIPS[w.name]) w.tooltip = WIDGET_TIPS[w.name];
+  }
+}
+
+app.registerExtension({
+  name: "Anima.Translator.LoRAPanel",
+  async beforeRegisterNodeDef(nodeType, nodeData) {
+    if (!NODE_TYPES.has(nodeData.name)) return;
+    const onCreated = nodeType.prototype.onNodeCreated;
+    nodeType.prototype.onNodeCreated = function () {
+      const r = onCreated ? onCreated.apply(this, arguments) : undefined;
+      localizeWidgets(this);
+      if (BUTTON_TYPES.has(nodeData.name)) addButton(this);
+      return r;
+    };
+  },
+});
