@@ -1,18 +1,18 @@
 {
-  "id": "613dcf78-5d70-4b26-b644-92984d7cd098",
+  "id": "8e1da5d3-e065-455b-97ba-db498b4dd47e",
   "revision": 0,
-  "last_node_id": 13,
+  "last_node_id": 14,
   "last_link_id": 18,
   "nodes": [
     {
       "id": 1,
       "type": "UNETLoader",
       "pos": [
-        -520,
-        160
+        -560,
+        180
       ],
       "size": [
-        300,
+        320,
         82
       ],
       "flags": {},
@@ -60,11 +60,11 @@
       "id": 2,
       "type": "CLIPLoader",
       "pos": [
-        -520,
+        -560,
         40
       ],
       "size": [
-        300,
+        320,
         106
       ],
       "flags": {},
@@ -116,17 +116,17 @@
         "stable_diffusion",
         "default"
       ],
-      "title": "② 文本编码器（也是翻译用的大模型）"
+      "title": "② 文本编码器（也是补翻译用的大模型）"
     },
     {
       "id": 3,
       "type": "VAELoader",
       "pos": [
-        -520,
+        -560,
         300
       ],
       "size": [
-        300,
+        320,
         58
       ],
       "flags": {},
@@ -168,8 +168,8 @@
         40
       ],
       "size": [
-        440,
-        440
+        460,
+        460
       ],
       "flags": {},
       "order": 4,
@@ -301,11 +301,11 @@
       "type": "AnimaTextDisplay",
       "pos": [
         -180,
-        520
+        540
       ],
       "size": [
-        440,
-        140
+        460,
+        150
       ],
       "flags": {},
       "order": 5,
@@ -332,17 +332,17 @@
       "widgets_values": [
         "翻译报告"
       ],
-      "title": "翻译报告（命中数 / LLM 情况）"
+      "title": "翻译报告（命中数 / 细节 / LLM 情况）"
     },
     {
       "id": 5,
       "type": "CLIPTextEncode",
       "pos": [
-        320,
+        340,
         40
       ],
       "size": [
-        400,
+        420,
         150
       ],
       "flags": {},
@@ -386,11 +386,11 @@
       "id": 6,
       "type": "CLIPTextEncode",
       "pos": [
-        320,
-        250
+        340,
+        230
       ],
       "size": [
-        400,
+        420,
         150
       ],
       "flags": {},
@@ -434,11 +434,11 @@
       "id": 7,
       "type": "EmptyLatentImage",
       "pos": [
-        320,
-        450
+        340,
+        420
       ],
       "size": [
-        320,
+        420,
         110
       ],
       "flags": {},
@@ -494,7 +494,7 @@
       "id": 8,
       "type": "KSamplerAdvanced",
       "pos": [
-        760,
+        800,
         40
       ],
       "size": [
@@ -629,11 +629,11 @@
       "id": 9,
       "type": "LatentUpscaleBy",
       "pos": [
-        760,
+        800,
         430
       ],
       "size": [
-        300,
+        340,
         82
       ],
       "flags": {},
@@ -685,7 +685,7 @@
       "id": 10,
       "type": "KSamplerAdvanced",
       "pos": [
-        1130,
+        1180,
         40
       ],
       "size": [
@@ -814,13 +814,13 @@
         10000,
         "disable"
       ],
-      "title": "⑩ 二采 · 10 步 cfg1.0（从第7步接）"
+      "title": "⑩ 二采 · 10 步 cfg1.0（从第 7 步接）"
     },
     {
       "id": 11,
       "type": "VAEDecodeTiled",
       "pos": [
-        1500,
+        1560,
         40
       ],
       "size": [
@@ -899,7 +899,7 @@
       "id": 12,
       "type": "SaveImage",
       "pos": [
-        1850,
+        1900,
         40
       ],
       "size": [
@@ -939,6 +939,30 @@
         "animax/translated"
       ],
       "title": "⑫ 保存到 output/animax/translated"
+    },
+    {
+      "id": 14,
+      "type": "Note",
+      "pos": [
+        -180,
+        730
+      ],
+      "size": [
+        460,
+        300
+      ],
+      "flags": {},
+      "order": 14,
+      "mode": 0,
+      "inputs": [],
+      "outputs": [],
+      "properties": {
+        "Node name for S&R": "Note"
+      },
+      "widgets_values": [
+        "【怎么用】\n1. 在「中文描述」里写中文画面描述\n2. 要角色：点节点底部「📦 选择 LoRA / 触发词」，选 LoRA，点触发词或标签插入\n3. 直接运行，正面 / 负面提示词会自动流进 ⑤ ⑥ 两个提示词框\n\n【参数速查】\n· 18+ 模式：打开才出成人标签\n· 标签加权：输出 (tag:1.2) 这种写法\n· 大模型补翻译：词库翻不出的残片交给 CLIP 大模型（本图接的是 qwen_3_06b_base）\n· 翻译模式：仅未识别片段（稳）/ 整句补充（全，小模型会编）\n· 最大 Token / 温度 / 种子：只影响大模型补翻译那一步\n\n【本图设置】\n832×1216 · 一采 9 步 cfg1.3 → 放大 1.5× → 二采 10 步 cfg1.0 从第 7 步接"
+      ],
+      "title": "使用说明"
     }
   ],
   "links": [
@@ -1087,7 +1111,44 @@
       "IMAGE"
     ]
   ],
-  "groups": [],
+  "groups": [
+    {
+      "id": 1,
+      "title": "① 模型加载",
+      "bounding": [
+        -600,
+        -10,
+        420,
+        400
+      ],
+      "color": "#3f789e",
+      "flags": {}
+    },
+    {
+      "id": 2,
+      "title": "② 提示词翻译（写中文 → 正/负面提示词）",
+      "bounding": [
+        -220,
+        -10,
+        1040,
+        690
+      ],
+      "color": "#8a6d3b",
+      "flags": {}
+    },
+    {
+      "id": 3,
+      "title": "③ 双段采样 → 解码 → 保存",
+      "bounding": [
+        760,
+        -10,
+        1600,
+        560
+      ],
+      "color": "#3f789e",
+      "flags": {}
+    }
+  ],
   "config": {},
   "extra": {
     "ds": {

@@ -1,9 +1,9 @@
 /**
- * Anima 提示词翻译器 —— LoRA 触发词面板
+ * Anima 提示词翻译器 —— LoRA 触发词面板 + 控件/插槽中文名
  *
- * 在 AnimaPromptTranslator / AnimaTranslateAndEncode 节点上加一个按钮
- * 「📦 选择 LoRA」，点开列出 loras 目录里的全部 LoRA，
- * 选中后读取训练元数据，展示触发词与训练标签（带中文释义），点击即可插入提示词。
+ * 在 AnimaPromptTranslator 节点上加一个按钮「📦 选择 LoRA / 触发词」，
+ * 点开列出 loras 目录里的全部 LoRA，选中后读取训练元数据，
+ * 展示触发词与训练标签（带中文释义），点击即可插入提示词。
  *
  * 数据接口（Python 侧注册）：
  *   GET  /anima-translator/loras            LoRA 文件列表
@@ -14,10 +14,8 @@
 import { app } from "../../scripts/app.js";
 import { api } from "../../scripts/api.js";
 
-const NODE_TYPES = new Set([
-  "AnimaPromptTranslator", "AnimaTranslateAndEncode", "AnimaLoRAParser", "AnimaTextDisplay",
-]);
-const BUTTON_TYPES = new Set(["AnimaPromptTranslator", "AnimaTranslateAndEncode"]);
+const NODE_TYPES = new Set(["AnimaPromptTranslator", "AnimaTextDisplay"]);
+const BUTTON_TYPES = new Set(["AnimaPromptTranslator"]);
 const API = "/anima-translator";
 
 // 节点控件的中文显示名（只改 label，不改 name —— name 是工作流契约）
@@ -31,8 +29,6 @@ const WIDGET_LABELS = {
   temperature: "温度",
   seed: "种子",
   llm_prompt: "自定义提示词模板",
-  lora_name: "选择 LoRA",
-  add_to_dict: "同时写入词库",
   label: "显示标题",
 };
 
@@ -46,8 +42,23 @@ const WIDGET_TIPS = {
   temperature: "0 为固定输出，越大越发散",
   seed: "大模型采样种子，固定值可复现",
   llm_prompt: "留空用内置模板，可用 {text} 占位",
-  lora_name: "从 loras 目录选一个 LoRA",
-  add_to_dict: "把文件名作为别名写进词库",
+};
+
+// 插槽显示名（只改显示，不改 name —— 工作流里的连线按 name 绑定）
+const SLOT_LABELS = {
+  clip: "CLIP 大模型",
+  positive: "正面提示词",
+  negative: "负面提示词",
+  report: "翻译报告",
+  text: "文本",
+  label: "标签",
+};
+
+const SLOT_TIPS = {
+  clip: "接到 CLIPLoader 输出；不接就纯词典翻译",
+  positive: "连到正面 CLIPTextEncode 的 text",
+  negative: "连到负面 CLIPTextEncode 的 text",
+  report: "命中数、细节数、LLM 状态",
 };
 
 const CSS = `
@@ -302,6 +313,17 @@ function localizeWidgets(node) {
   }
 }
 
+function localizeSlots(node) {
+  for (const slot of [...(node.inputs || []), ...(node.outputs || [])]) {
+    const lb = SLOT_LABELS[slot.name];
+    if (lb) {
+      slot.label = lb;
+      slot.localized_name = lb;
+    }
+    if (SLOT_TIPS[slot.name]) slot.tooltip = SLOT_TIPS[slot.name];
+  }
+}
+
 app.registerExtension({
   name: "Anima.Translator.LoRAPanel",
   async beforeRegisterNodeDef(nodeType, nodeData) {
@@ -310,7 +332,16 @@ app.registerExtension({
     nodeType.prototype.onNodeCreated = function () {
       const r = onCreated ? onCreated.apply(this, arguments) : undefined;
       localizeWidgets(this);
+      localizeSlots(this);
       if (BUTTON_TYPES.has(nodeData.name)) addButton(this);
+      return r;
+    };
+    // 读取工作流时 inputs/outputs 会被重建，配置完再刷一次标签
+    const onConfigure = nodeType.prototype.onConfigure;
+    nodeType.prototype.onConfigure = function () {
+      const r = onConfigure ? onConfigure.apply(this, arguments) : undefined;
+      localizeWidgets(this);
+      localizeSlots(this);
       return r;
     };
   },

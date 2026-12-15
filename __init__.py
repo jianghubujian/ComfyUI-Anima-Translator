@@ -217,42 +217,7 @@ class AnimaPromptTranslator:
         return (pos, neg, report)
 
 
-# ------------------------------------------------------------------ 节点 2：翻译并编码
-
-class AnimaTranslateAndEncode:
-    @classmethod
-    def INPUT_TYPES(cls):
-        return {
-            "required": {
-                "clip": ("CLIP",),
-                "text": ("STRING", {"multiline": True, "default": "", "dynamicPrompts": False}),
-                "nsfw": ("BOOLEAN", {"default": False}),
-                "weights": ("BOOLEAN", {"default": True}),
-                "use_llm": ("BOOLEAN", {"default": True}),
-                "llm_mode": (["仅未识别片段", "整句补充"], {"default": "仅未识别片段"}),
-                "max_tokens": ("INT", {"default": 100, "min": 16, "max": 512}),
-                "temperature": ("FLOAT", {"default": 0.3, "min": 0.0, "max": 1.5, "step": 0.05}),
-                "seed": ("INT", {"default": 0, "min": 0, "max": 0xFFFFFFFF}),
-                "llm_prompt": ("STRING", {"multiline": True, "default": "", "dynamicPrompts": False}),
-            },
-        }
-
-    RETURN_TYPES = ("CONDITIONING", "CONDITIONING", "STRING", "STRING")
-    RETURN_NAMES = ("positive", "negative", "positive_text", "report")
-    FUNCTION = "run"
-    CATEGORY = CATEGORY
-
-    def run(self, clip, text, nsfw, weights, use_llm, llm_mode,
-            max_tokens, temperature, seed, llm_prompt=""):
-        pos_text, neg_text, report = _translate_full(
-            text, nsfw, weights, use_llm, llm_mode,
-            max_tokens, temperature, seed, clip, llm_prompt)
-        pos_cond = clip.encode_from_tokens_scheduled(clip.tokenize(pos_text))
-        neg_cond = clip.encode_from_tokens_scheduled(clip.tokenize(neg_text))
-        return (pos_cond, neg_cond, pos_text, report)
-
-
-# ------------------------------------------------------------------ 节点 3：LoRA 解析
+# ------------------------------------------------------------------ LoRA 元数据（面板用：读 safetensors 文件头）
 
 def _read_lora_header(path):
     with open(path, "rb") as f:
@@ -263,77 +228,6 @@ def _read_lora_header(path):
     meta = header.get("__metadata__") or {}
     tensors = [k for k in header if k != "__metadata__"]
     return meta, tensors
-
-
-class AnimaLoRAParser:
-    @classmethod
-    def INPUT_TYPES(cls):
-        try:
-            loras = folder_paths.get_filename_list("loras") or ["(无)"]
-        except Exception:
-            loras = ["(无)"]
-        return {
-            "required": {
-                "lora_name": (loras,),
-                "add_to_dict": ("BOOLEAN", {"default": False}),
-            },
-        }
-
-    RETURN_TYPES = ("STRING", "STRING", "STRING")
-    RETURN_NAMES = ("trigger", "top_tags", "report")
-    FUNCTION = "run"
-    CATEGORY = CATEGORY
-
-    def run(self, lora_name, add_to_dict=False):
-        path = folder_paths.get_full_path("loras", lora_name)
-        if not path or not os.path.exists(path):
-            return ("", "", "未找到 LoRA 文件")
-
-        try:
-            meta, tensors = _read_lora_header(path)
-        except Exception as exc:  # noqa: BLE001
-            return ("", "", "解析失败: " + str(exc))
-
-        base = (meta.get("ss_sd_model_name") or meta.get("base_model")
-                or meta.get("lora_base_model") or "")
-        b = str(base).lower()
-        arch = "MOSS" if ("moss" in b or meta.get("ss_base_model_version") == "moss") else (
-            "anima" if ("anima" in b or meta.get("ss_base_model_version") == "anima") else "未知")
-
-        triggers = []
-        for key in ("trigger_word", "modelspec.title", "ss_output_name"):
-            v = meta.get(key)
-            if v and str(v) not in triggers:
-                triggers.append(str(v))
-
-        freq = {}
-        tf = meta.get("ss_tag_frequency")
-        if tf:
-            try:
-                for _bucket, tags in json.loads(tf).items():
-                    for t, c in tags.items():
-                        freq[t] = freq.get(t, 0) + c
-            except Exception:
-                pass
-        top = [t for t, _ in sorted(freq.items(), key=lambda x: -x[1])[:24]]
-        char_tags = [t for t in top if "(" in t or "\\(" in t]
-
-        trigger_str = ", ".join(triggers) if triggers else (char_tags[0] if char_tags else "")
-        tags_str = ", ".join(top[:12])
-
-        report = (f"架构 {arch} | 底模 {base or '未知'} | "
-                  f"rank {meta.get('ss_network_dim') or meta.get('lora_rank') or '?'} | "
-                  f"alpha {meta.get('ss_network_alpha') or '?'} | 张量 {len(tensors)} | "
-                  f"{round(os.path.getsize(path) / 1024 / 1024, 1)} MB")
-
-        if add_to_dict:
-            tag = char_tags[0] if char_tags else (triggers[0] if triggers else "")
-            if tag:
-                alias = os.path.splitext(os.path.basename(lora_name))[0].replace("_", " ").strip()
-                r = ENGINE.add_alias(alias, tag)
-                report += " | 入库: " + ("成功" if r.get("added") else f"跳过({r.get('reason')})")
-
-        return (trigger_str, tags_str, report)
 
 
 # ------------------------------------------------------------------ LoRA 数据接口（给前端按钮用）
@@ -477,15 +371,11 @@ class AnimaTextDisplay:
 
 NODE_CLASS_MAPPINGS = {
     "AnimaPromptTranslator": AnimaPromptTranslator,
-    "AnimaTranslateAndEncode": AnimaTranslateAndEncode,
-    "AnimaLoRAParser": AnimaLoRAParser,
     "AnimaTextDisplay": AnimaTextDisplay,
 }
 
 NODE_DISPLAY_NAME_MAPPINGS = {
     "AnimaPromptTranslator": "Anima 提示词翻译器",
-    "AnimaTranslateAndEncode": "Anima 翻译并编码",
-    "AnimaLoRAParser": "Anima LoRA 解析",
     "AnimaTextDisplay": "Anima 文本预览",
 }
 

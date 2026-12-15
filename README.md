@@ -34,10 +34,11 @@ git clone https://github.com/jianghubujian/ComfyUI-Anima-Translator.git
 
 | 节点 | 作用 |
 |---|---|
-| `Anima 提示词翻译器` | 输入中文 → 输出 `positive` / `negative` / `report` 三段文本 |
-| `Anima 翻译并编码` | 翻译后直接输出正面 / 负面的 `CONDITIONING` |
-| `Anima LoRA 解析` | 选一个 LoRA，输出触发词、训练标签、信息 |
+| `Anima 提示词翻译器` | 输入中文 → 输出 `positive` / `negative` / `report` 三段文本；底部按钮可选 LoRA、提取触发词 |
 | `Anima 文本预览` | 把文本显示在节点上（输出节点） |
+
+> 早期版本的 `AnimaTranslateAndEncode`（翻译并编码）与 `AnimaLoRAParser`（LoRA 解析）已合并进 `AnimaPromptTranslator`：
+> LoRA 解析变成了节点上的按钮，编码由 CLIPTextEncode 完成。旧工作流如仍引用那两个节点，需替换为 `AnimaPromptTranslator` + CLIPTextEncode。
 
 ### 参数说明
 
@@ -56,14 +57,14 @@ git clone https://github.com/jianghubujian/ComfyUI-Anima-Translator.git
 ### 接线
 
 ```
-CLIPLoader ──→ 翻译器.clip（可选，不接就纯词典）
-中文 ──────→ 翻译器.text
-                ├─ positive → 正面 CLIPTextEncode.text
-                ├─ negative → 负面 CLIPTextEncode.text
-                └─ report   → Anima 文本预览
+CLIPLoader ──→ [CLIP 大模型] 翻译器.clip（可选，不接就纯词典）
+中文 ──────→ [中文描述] 翻译器.text
+                ├─ [正面提示词] positive → 正面 CLIPTextEncode.text
+                ├─ [负面提示词] negative → 负面 CLIPTextEncode.text
+                └─ [翻译报告]   report   → Anima 文本预览
 ```
 
-把 CLIPTextEncode 的 `text` 字段右键「转换为输入」再连 `positive`。或者直接用「Anima 翻译并编码」替换两个 CLIPTextEncode。
+插槽上有中文显示名（CLIP 大模型 / 正面提示词 / 负面提示词 / 翻译报告），悬停有提示。把 CLIPTextEncode 的 `text` 字段右键「转换为输入」再连 `positive`（示例工作流里已经连好了）。
 
 ### LoRA 按钮
 
@@ -80,18 +81,27 @@ CLIPLoader ──→ 翻译器.clip（可选，不接就纯词典）
 
 ## 示例工作流
 
-`examples/anima翻译器-简单工作流.json`：13 节点、18 连线，双段采样的标准 Anima 文生图流程，翻译器的正负面输出直接接 CLIPTextEncode。
+`examples/anima翻译器-示例工作流.json`：14 个节点（含一个使用说明 Note）、18 条连线，自动做了三块分组（① 模型加载 / ② 提示词翻译 / ③ 双段采样 → 解码 → 保存）。翻译器的正负面输出直接接 CLIPTextEncode，翻译报告接到 Anima 文本预览。
 
 ```
 CLIPLoader ─→ 翻译器
               ├─ positive → 正面 CLIPTextEncode ┐
               ├─ negative → 负面 CLIPTextEncode ┤
-              └─ report   → 翻译报告           │
+              └─ report   → 翻译报告（Anima 文本预览）
 UNETLoader ───────────────────────────────→ 一采 → 放大 1.5× → 二采 → 解码 → 保存
 EmptyLatent ──────────────────────────────→ 一采
 ```
 
 配置：832×1216，一采 9 步 cfg 1.3，放大 bislerp 1.5×，二采 10 步 cfg 1.0 从第 7 步接。
+
+节点带中文标题（①…⑫）、翻译器插槽带中文显示名（CLIP 大模型 / 正面提示词 / 负面提示词 / 翻译报告），并附一张使用说明 Note。
+
+### 怎么用
+
+1. ComfyUI 菜单 **Workflow → Open** 选 `examples/anima翻译器-示例工作流.json`
+2. 在 ④ 号的「中文描述」里写中文
+3. 要角色就点节点底部的「📦 选择 LoRA / 触发词」
+4. 运行
 
 ## 翻译引擎是怎么工作的
 
@@ -145,9 +155,9 @@ ComfyUI-Anima-Translator/
 ├── engine.py                   翻译引擎（词典匹配 + 规则）
 ├── dict_zh.json                主词库
 ├── dict_words.json             兜底词表
-├── web/anima_translator_ui.js  节点按钮、LoRA 面板、控件中文名
-├── examples/anima翻译器-简单工作流.json
-├── tools/                      词库导入脚本、工作流生成脚本（含本机路径，仅供参考）
+├── web/anima_translator_ui.js  节点按钮、LoRA 面板、控件与插槽中文名
+├── examples/anima翻译器-示例工作流.json
+├── tools/                      词库导入脚本、示例工作流生成脚本（含本机路径，仅供参考）
 ├── README.md
 ├── CREDITS.md
 ├── LICENSE
