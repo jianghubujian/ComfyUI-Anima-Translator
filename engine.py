@@ -1004,6 +1004,77 @@ def expand_details(facts, level: int):
         wanted = wanted[:6]
     return wanted
 
+
+# ---------------------------------------------------------------- 双人画面
+
+# 双人触发词：中文里表明「画面里有两个人」的写法
+DUO_RE = re.compile(
+    r"(两人|二人|两个人|两人一起|双人|同框|面对面|两人之间|彼此|两人各自|两人同时|"
+    r"2girls|2boys|情侣|恋人|夫妻|兄妹|姐弟|兄弟|双胞胎|搭档|"
+    r"两个女孩|两个女生|两个男孩|两个少年|一对|男女|一男一女|一女一男|一男两女|两男一女|"
+    r"哥哥和妹妹|姐姐和弟弟|兄弟俩|姐妹俩|姐弟俩|兄妹俩|"
+    r"两人并排|两人并肩|两人对坐|一个.{1,6}一个|一边.{1,8}一边)"
+)
+
+# 双人专用补充标签：命中时追加
+DUO_TAGS = [
+    "2people",
+    "two people interacting",
+    "shared frame",
+]
+
+# 双人专用负面：防止画成单人，或两个粘在一起
+DUO_NEG = [
+    "solo", "solo focus", "1girl alone", "single subject",
+    "crossed arms between them", "merged bodies",
+    "overlapping faces", "fused limbs", "conjoined",
+]
+
+# 双人分配句式：「一个…一个…」「一边…一边…」→ 拆成两个分句
+SPLIT_RE = re.compile(r"(?:一个|一边|前者|后者|左边|右边)([^，。；]{1,18})(?:一个|一边|前者|后者|左边|右边)")
+
+
+KINSHIP = ("哥哥", "弟弟", "妹妹", "姐姐", "父亲", "母亲", "爸爸", "妈妈")
+
+
+def is_duo(text: str) -> bool:
+    """判断是否为双人画面。"""
+    if DUO_RE.search(text):
+        return True
+    # 亲属词成对出现（哥哥…妹妹 / 姐弟…）也算双人；单个「妹妹」不算
+    return sum(1 for k in KINSHIP if k in text) >= 2
+
+
+def duo_split_clauses(text: str):
+    """把「一个…一个…」分配句式拆出来，返回 [(分句A, 分句B)] 列表。"""
+    out = []
+    for m in SPLIT_RE.finditer(text):
+        out.append(m.group(0))
+    return out
+
+
+def duo_inject(pos: str, text: str, weights: bool = True):
+    """双人画面：去掉 solo 类误命中标签，补双人标签。"""
+    parts = [p.strip() for p in pos.split(",") if p.strip()]
+    cleaned = []
+    for p in parts:
+        low = p.lower()
+        base = low.strip("()").split(":")[0].strip()
+        # 双人句里 solo / 1girl, solo 这种单人独占标签要去掉（保留 1girl/1boy 人数）
+        if base in ("solo", "solo focus", "1girl alone", "single subject"):
+            continue
+        if base == "1girl" and re.search(r"2girls|two girls", text):
+            continue
+        if base == "1boy" and re.search(r"2boys|two boys", text):
+            continue
+        cleaned.append(p)
+    have = {p.lower().strip("()").split(":")[0].strip() for p in cleaned}
+    for t in DUO_TAGS:
+        if t not in have:
+            cleaned.append(t)
+    return ", ".join(cleaned)
+
+
 def translate(text: str, nsfw: bool, weights: bool = True):
     # 比喻和动宾模板必须先于标签匹配，否则关键词会被词库先吃掉
     pre_phrases, text2 = apply_patterns(METAPHORS, text)
@@ -1011,6 +1082,13 @@ def translate(text: str, nsfw: bool, weights: bool = True):
     pre_phrases = list(dict.fromkeys(pre_phrases + vo_phrases))
 
     pos, facts = build_positive(text2, nsfw)
+
+    duo = is_duo(text)
+    if duo:
+        # 双人句：去掉 solo / solo focus 这类单人独占标签，补双人标签
+        pos = duo_inject(pos, text, weights)
+        facts["solo"] = False
+        facts["duo"] = True
 
     # 关键词事实补全：雨雪水面这些常出现在描写里，不一定是标签
     if re.search(r"雨|rain", text2):
@@ -1025,6 +1103,11 @@ def translate(text: str, nsfw: bool, weights: bool = True):
     if re.search(r"晨|白天|正午|阳光", text2):
         facts["day"] = True
     neg = build_negative(facts, nsfw)
+    if duo:
+        # 双人画面：去掉为了单人加的 solo/crowd 反词，补双人纠错词
+        for bad in ("multiple girls", "2girls", "1boy", "crowd", "other people"):
+            neg = ", ".join(t.strip() for t in neg.split(",") if t.strip() != bad)
+        neg = neg + ", " + ", ".join(DUO_NEG)
     hits = len(match_entries(text2))
 
     # 词库没覆盖的部分，翻成英文短语
@@ -1071,6 +1154,9 @@ def translate(text: str, nsfw: bool, weights: bool = True):
             have2.add(p.lower())
             composites.append(p)
 
+    if duo:
+        # 双人画面：single subject focus 这类细节是单人的，删掉
+        details = [x for x in details if x not in ("clean composition", "single subject focus")]
     if details:
         pos = pos + ", " + ", ".join(details)
     if composites:

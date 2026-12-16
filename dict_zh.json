@@ -40,8 +40,8 @@
       "tag": "1girl, 1boy"
     },
     {
-      "zh": "三人|多人|群像",
-      "tag": "multiple girls"
+      "zh": "三人|三个人",
+      "tag": "3people"
     },
     {
       "zh": "单人|独自|一个人",
@@ -362,6 +362,74 @@
     {
       "zh": "5个性别不定的人",
       "tag": "5others"
+    },
+    {
+      "zh": "男人|男性|男的",
+      "tag": "1boy, solo"
+    },
+    {
+      "zh": "女人|女性|女的",
+      "tag": "1girl, solo"
+    },
+    {
+      "zh": "哥哥",
+      "tag": "1boy, older brother"
+    },
+    {
+      "zh": "弟弟",
+      "tag": "1boy, younger brother"
+    },
+    {
+      "zh": "妹妹",
+      "tag": "1girl, younger sister"
+    },
+    {
+      "zh": "姐姐",
+      "tag": "1girl, older sister"
+    },
+    {
+      "zh": "父亲|爸爸",
+      "tag": "1boy, father"
+    },
+    {
+      "zh": "母亲|妈妈",
+      "tag": "1girl, mother"
+    },
+    {
+      "zh": "兄妹",
+      "tag": "1girl, 1boy, brother and sister"
+    },
+    {
+      "zh": "搭档|同伴|伙伴",
+      "tag": "1girl, 1boy, partners"
+    },
+    {
+      "zh": "主仆",
+      "tag": "1girl, 1boy, master and servant"
+    },
+    {
+      "zh": "师徒",
+      "tag": "1girl, 1boy, master and apprentice"
+    },
+    {
+      "zh": "两人|二人|两个人|两位",
+      "tag": "2people"
+    },
+    {
+      "zh": "一男两女",
+      "tag": "1boy, 2girls"
+    },
+    {
+      "zh": "两男一女",
+      "tag": "2boys, 1girl"
+    },
+    {
+      "zh": "双人同框",
+      "tag": "2girls, between legs"
+    },
+    {
+      "zh": "多人|群像|一群人",
+      "tag": "multiple girls, crowd"
     }
   ],
   "character": [
@@ -133083,10 +133151,6 @@
       "tag": "lilique kadoka lipati"
     },
     {
-      "zh": "哥哥",
-      "tag": "gothorita"
-    },
-    {
       "zh": "奇塔（少女前线2）",
       "tag": "cheeta (girls' frontline 2)"
     },
@@ -136223,10 +136287,6 @@
       "tag": "richard i (fate)"
     },
     {
-      "zh": "一个",
-      "tag": "a~chan"
-    },
-    {
       "zh": "时间法师",
       "tag": "time mage"
     },
@@ -138777,10 +138837,6 @@
     {
       "zh": "尼尔?塔兰迪",
       "tag": "neil dylandy"
-    },
-    {
-      "zh": "两人",
-      "tag": "twoearle"
     },
     {
       "zh": "隔离722幽灵",
@@ -199251,10 +199307,6 @@
       "tag": "admiral paru"
     },
     {
-      "zh": "女人",
-      "tag": "womi"
-    },
-    {
       "zh": "庞贝1",
       "tag": "pompmaker1"
     },
@@ -202197,10 +202249,6 @@
     {
       "zh": "富吉林",
       "tag": "fujirin"
-    },
-    {
-      "zh": "镜头",
-      "tag": "talnory"
     },
     {
       "zh": "反驳",
@@ -261418,5 +261466,6 @@
       "zh": "卡尔帕拉塔莲花",
       "tag": "kalpalata lotus"
     }
-  ]
+  ],
+  "quality": []
 }
