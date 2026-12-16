@@ -35,7 +35,7 @@ NOTE = """【怎么用】
 · 最大 Token / 温度 / 种子：只影响大模型补翻译那一步
 
 【本图设置】
-832×1216 · 一采 9 步 cfg1.3 → 放大 1.5× → 二采 10 步 cfg1.0 从第 7 步接"""
+832×1216 · 一采 40 步 cfg4.0 → 放大 1.5× → 二采 40 步 cfg4.0 从第 20 步接（装了官方加速 LoRA 可减步）"""
 
 
 def w(name, typ="STRING"):
@@ -110,8 +110,8 @@ nodes = [
           w("start_at_step", "INT"), w("end_at_step", "INT"),
           w("return_with_leftover_noise", "COMBO")],
          [{"name": "LATENT", "type": "LATENT", "links": [14], "slot_index": 0}],
-         ["enable", 20261215, "fixed", 9, 1.3, "euler", "simple", 0, 10000, "disable"],
-         title="⑧ 一采 · 9 步 cfg1.3", order=9),
+         ["enable", 20261215, "fixed", 40, 4.0, "euler", "simple", 0, 10000, "disable"],
+         title="⑧ 一采 · 40 步 cfg4.0", order=9),
     node(9, "LatentUpscaleBy", [800, 430], [340, 82],
          [{"name": "samples", "type": "LATENT", "link": 14},
           w("upscale_method", "COMBO"), w("scale_by", "FLOAT")],
@@ -127,8 +127,8 @@ nodes = [
           w("start_at_step", "INT"), w("end_at_step", "INT"),
           w("return_with_leftover_noise", "COMBO")],
          [{"name": "LATENT", "type": "LATENT", "links": [16], "slot_index": 0}],
-         ["enable", 20261215, "fixed", 10, 1.0, "euler", "simple", 7, 10000, "disable"],
-         title="⑩ 二采 · 10 步 cfg1.0（从第 7 步接）", order=11),
+         ["enable", 20261215, "fixed", 40, 4.0, "euler", "simple", 20, 10000, "disable"],
+         title="⑩ 二采 · 40 步 cfg4.0（从第 20 步接）", order=11),
     node(11, "VAEDecodeTiled", [1560, 40], [300, 160],
          [{"name": "samples", "type": "LATENT", "link": 16},
           {"name": "vae", "type": "VAE", "link": 17},
