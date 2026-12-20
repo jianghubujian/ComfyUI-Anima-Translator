@@ -1,4 +1,4 @@
-﻿"""ComfyUI-Anima-Translator
+"""ComfyUI-Anima-Translator
 
 中文画面描述 → 提示词（离线词典 / 规则引擎 + 工作流 CLIP 大模型兜底翻译）
 
@@ -194,6 +194,12 @@ class AnimaPromptTranslator:
                 "weights": ("BOOLEAN", {"default": True}),
                 "use_llm": ("BOOLEAN", {"default": True}),
                 "llm_mode": (["仅未识别片段", "整句补充"], {"default": "仅未识别片段"}),
+                "segment_mode": ("BOOLEAN", {"default": False}),
+                "seg_scene": ("STRING", {"multiline": True, "default": "", "dynamicPrompts": False}),
+                "seg_camera": ("STRING", {"multiline": True, "default": "", "dynamicPrompts": False}),
+                "seg_character": ("STRING", {"multiline": True, "default": "", "dynamicPrompts": False}),
+                "seg_clothes": ("STRING", {"multiline": True, "default": "", "dynamicPrompts": False}),
+                "seg_light": ("STRING", {"multiline": True, "default": "", "dynamicPrompts": False}),
                 "max_tokens": ("INT", {"default": 100, "min": 16, "max": 512}),
                 "temperature": ("FLOAT", {"default": 0.3, "min": 0.0, "max": 1.5, "step": 0.05}),
                 "seed": ("INT", {"default": 0, "min": 0, "max": 0xFFFFFFFF}),
@@ -210,7 +216,29 @@ class AnimaPromptTranslator:
     CATEGORY = CATEGORY
 
     def run(self, text, nsfw, weights, use_llm, llm_mode,
-            max_tokens, temperature, seed, clip=None, llm_prompt=""):
+            max_tokens, temperature, seed, segment_mode=False,
+            seg_scene="", seg_camera="", seg_character="",
+            seg_clothes="", seg_light="", clip=None, llm_prompt=""):
+        if segment_mode:
+            segs = {"scene": seg_scene, "camera": seg_camera,
+                    "character": seg_character, "clothes": seg_clothes,
+                    "light": seg_light}
+            pos, neg, report, shown = ENGINE.translate_segments(segs, nsfw, weights)
+            # 分段结果再走一次 LLM（如果有残片）
+            if use_llm and clip is not None:
+                all_text = "，".join(v for v in segs.values() if v.strip())
+                if all_text:
+                    try:
+                        tpl = llm_prompt.strip() or (_LLM_PROMPT_NSFW if nsfw else _LLM_PROMPT_SFW)
+                        prompt = tpl.replace("{text}", all_text)
+                        raw = _generate_with_clip(clip, prompt, max_tokens, temperature, seed)
+                        tags = _parse_llm_tags(raw)
+                        if tags:
+                            pos = _merge_tags(pos, tags, weights)
+                            report += f" | LLM +{len(tags)} 标签"
+                    except Exception as exc:  # noqa: BLE001
+                        report += " | LLM 失败: " + str(exc)[:100]
+            return (pos, neg, report)
         pos, neg, report = _translate_full(
             text, nsfw, weights, use_llm, llm_mode,
             max_tokens, temperature, seed, clip, llm_prompt)
@@ -328,6 +356,15 @@ def _register_routes():
     async def _api_lora(request):
         name = request.query.get("name", "")
         return web.json_response(_lora_payload(name), dumps=_dumps)
+
+    @routes.get("/anima-translator/presets")
+    async def _api_presets(request):
+        try:
+            with open(os.path.join(HERE, "presets.json"), encoding="utf-8") as f:
+                data = json.load(f)
+        except Exception:
+            data = {"presets": []}
+        return web.json_response(data, dumps=_dumps)
 
     @routes.post("/anima-translator/add_alias")
     async def _api_add_alias(request):

@@ -1075,6 +1075,89 @@ def duo_inject(pos: str, text: str, weights: bool = True):
     return ", ".join(cleaned)
 
 
+
+# ---------------------------------------------------------------- 分段翻译
+# 把画面描述拆成 5 个维度分别翻译，避免不同维度互相干扰（比如服装颜色被当成发色）
+SEGMENTS = ("scene", "camera", "character", "clothes", "light")
+
+# 每个分段只保留属于该维度的分类，其余分类标签丢弃
+_SEG_KEEP = {
+    "scene": ("scene",),
+    "camera": ("camera",),
+    "character": ("count", "character", "body", "hair", "eyes", "face", "emotion",
+                  "pose", "action", "style"),
+    "clothes": ("clothes", "prop"),
+    "light": ("light",),
+}
+
+# 分段额外提示词（补分段专属标签）
+_SEG_EXTRA = {
+    "scene": [],
+    "camera": [],
+    "character": [],
+    "clothes": [],
+    "light": [],
+}
+
+
+def translate_segment(text: str, segment: str, nsfw: bool = False, weights: bool = True):
+    """只翻译某一个分段，返回该段翻译后的英文标签串。"""
+    text = (text or "").strip()
+    if not text:
+        return ""
+    res = translate(text, nsfw, weights)
+    pos = res["positive"]
+    keep = _SEG_KEEP.get(segment, ())
+    # 去掉质量串
+    parts = [p.strip() for p in pos.split(",") if p.strip()]
+    out = []
+    for p in parts:
+        base = p.lower().strip("()").split(":")[0].strip()
+        if base in ("masterpiece", "best quality", "very awa", "newest"):
+            continue
+        out.append(p)
+    # 过滤：只保留属于该段分类的标签（用分类反查）
+    if segment in _SEG_KEEP:
+        cat_of = {}
+        for c in ORDER:
+            for it in DICT.get(c, []):
+                for t in str(it["tag"]).split(","):
+                    cat_of.setdefault(t.strip().lower(), c)
+        keep_set = set()
+        for c in keep:
+            for it in DICT.get(c, []):
+                for t in str(it["tag"]).split(","):
+                    keep_set.add(t.strip().lower())
+        kept = []
+        for p in out:
+            b = p.lower().strip("()").split(":")[0].strip()
+            if b in keep_set or b in ("1girl", "1boy", "2girls", "2boys", "solo"):
+                kept.append(p)
+        out = kept
+    return ", ".join(out)
+
+
+def translate_segments(segments, nsfw: bool = False, weights: bool = True):
+    """五个分段输入 → 合并后的 (positive, negative, report)。"""
+    from_parts = []
+    shown = []
+    for name in SEGMENTS:
+        t = (segments or {}).get(name, "")
+        if not t or not str(t).strip():
+            continue
+        part = translate_segment(t, name, nsfw, weights)
+        if part:
+            from_parts.append(part)
+            shown.append((name, part))
+    pos = ", ".join(from_parts)
+    # 负面：用合并后的文本重算一次，取最全的
+    merged_text = "，".join(str(segments.get(n, "")).strip() for n in SEGMENTS if str(segments.get(n, "")).strip())
+    res = translate(merged_text, nsfw, weights) if merged_text else {"positive": "", "negative": "", "untranslated": []}
+    neg = res.get("negative", "")
+    report = "分段：" + " / ".join(f"{n} {len(p.split(',')) if p else 0}标签" for n, p in shown)
+    return pos, neg, report, shown
+
+
 def translate(text: str, nsfw: bool, weights: bool = True):
     # 比喻和动宾模板必须先于标签匹配，否则关键词会被词库先吃掉
     pre_phrases, text2 = apply_patterns(METAPHORS, text)

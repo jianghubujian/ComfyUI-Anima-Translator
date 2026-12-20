@@ -30,6 +30,12 @@ const WIDGET_LABELS = {
   seed: "种子",
   llm_prompt: "自定义提示词模板",
   label: "显示标题",
+  segment_mode: "分段翻译模式",
+  seg_scene: "场景（背景）",
+  seg_camera: "视角",
+  seg_character: "角色（动作神态）",
+  seg_clothes: "服装",
+  seg_light: "光影",
 };
 
 const WIDGET_TIPS = {
@@ -42,6 +48,12 @@ const WIDGET_TIPS = {
   temperature: "0 为固定输出，越大越发散",
   seed: "大模型采样种子，固定值可复现",
   llm_prompt: "留空用内置模板，可用 {text} 占位",
+  segment_mode: "打开后分别翻译下面五个输入框，再合成最终提示词",
+  seg_scene: "环境与背景",
+  seg_camera: "镜头角度、景别、构图",
+  seg_character: "角色、发型表情、动作姿态",
+  seg_clothes: "服装、配饰",
+  seg_light: "光线、色调、氛围",
 };
 
 // 插槽显示名（只改显示，不改 name —— 工作流里的连线按 name 绑定）
@@ -298,12 +310,136 @@ async function openPanel(node) {
   loadLora();
 }
 
+
+
+/* ── 预设面板 ─────────────────────────────────────────────── */
+
+let presetMask = null;
+
+function closePreset() {
+  if (presetMask) { presetMask.remove(); presetMask = null; }
+}
+
+function insertText(node, text) {
+  const w = (node.widgets || []).find((w) => w.name === "text");
+  if (!w) return;
+  const cur = String(w.value || "").trim();
+  w.value = cur ? cur.replace(/[\s,，]+$/, "") + ", " + text : text;
+  try { if (typeof w.callback === "function") w.callback(w.value); } catch (e) { /* ignore */ }
+  node.setDirtyCanvas(true, true);
+  if (app.graph) app.graph.setDirtyCanvas(true, true);
+}
+
+async function openPresetPanel(node) {
+  injectCSS();
+  closePreset();
+
+  const mask = document.createElement("div");
+  mask.className = "at-mask";
+  mask.innerHTML = `
+    <div class="at-panel" style="width:min(900px,94vw);height:min(700px,90vh)">
+      <div class="at-head">
+        <h3>🎭 预设场合</h3>
+        <span class="at-note" id="pt-note">读取中…</span>
+        <button class="at-btn" id="pt-close">关闭</button>
+      </div>
+      <div class="at-bar">
+        <input id="pt-search" placeholder="筛选预设名 / 分类…" />
+        <select id="pt-cat" style="flex:0 0 160px"><option value="">全部分类</option></select>
+      </div>
+      <div class="at-body" id="pt-body"></div>
+    </div>`;
+  document.body.appendChild(mask);
+  presetMask = mask;
+
+  const $ = (id) => mask.querySelector("#" + id);
+  $("pt-close").onclick = closePreset;
+  mask.addEventListener("click", (e) => { if (e.target === mask) closePreset(); });
+  document.addEventListener("keydown", function onKey(e) {
+    if (e.key === "Escape") { closePreset(); document.removeEventListener("keydown", onKey); }
+  });
+
+  let all = [];
+  try {
+    const r = await api.fetchApi(API + "/presets", { cache: "no-store" });
+    const j = await r.json();
+    all = j.presets || [];
+  } catch (e) {
+    $("pt-note").textContent = "读取预设失败";
+    return;
+  }
+  if (!all.length) { $("pt-note").textContent = "没有预设"; return; }
+  $("pt-note").textContent = "";
+
+  const cats = [...new Set(all.map((p) => p.category || "其他"))];
+  const catSel = $("pt-cat");
+  cats.forEach((c) => {
+    const o = document.createElement("option");
+    o.value = c; o.textContent = c; catSel.appendChild(o);
+  });
+
+  function render() {
+    const kw = ($("pt-search").value || "").toLowerCase();
+    const cat = catSel.value;
+    const list = all.filter((p) => {
+      if (cat && (p.category || "其他") !== cat) return false;
+      if (kw && !((p.name || "").toLowerCase().includes(kw) || (p.text || "").toLowerCase().includes(kw))) return false;
+      return true;
+    });
+    const body = $("pt-body");
+    body.innerHTML = "";
+    if (!list.length) {
+      const e = document.createElement("div");
+      e.className = "at-empty"; e.textContent = "没有匹配的预设";
+      body.appendChild(e);
+      return;
+    }
+    list.forEach((p) => {
+      const sec = document.createElement("div");
+      sec.className = "at-sec";
+      const hd = document.createElement("div");
+      hd.className = "at-sec-hd";
+      hd.innerHTML = `<span class="t">${escapeHtml(p.name)}</span>
+        <span class="at-empty">${escapeHtml(p.category || "")}</span>
+        <button class="at-btn" data-act="use">填入中文框</button>
+        <button class="at-btn" data-act="append">追加</button>`;
+      const desc = document.createElement("div");
+      desc.className = "at-empty";
+      desc.style.padding = "0 4px 4px";
+      desc.textContent = p.text;
+      sec.appendChild(hd);
+      sec.appendChild(desc);
+      hd.querySelector('[data-act="use"]').onclick = () => {
+        const w = (node.widgets || []).find((w) => w.name === "text");
+        if (w) {
+          w.value = p.text;
+          try { if (typeof w.callback === "function") w.callback(w.value); } catch (e) {}
+          node.setDirtyCanvas(true, true);
+          if (app.graph) app.graph.setDirtyCanvas(true, true);
+        }
+        $("pt-note").textContent = "已填入：" + p.name;
+      };
+      hd.querySelector('[data-act="append"]').onclick = () => {
+        insertText(node, p.text);
+        $("pt-note").textContent = "已追加：" + p.name;
+      };
+      body.appendChild(sec);
+    });
+  }
+  $("pt-search").addEventListener("input", render);
+  catSel.addEventListener("change", render);
+  render();
+}
+
 function addButton(node) {
   if (node.__atLoraBtn) return;
   node.__atLoraBtn = true;
   const b = node.addWidget("button", "📦 选择 LoRA / 触发词", null, () => openPanel(node));
-  b.serialize = false;   // 按钮不写入工作流 JSON
+  b.serialize = false;
   b.tooltip = "选择 LoRA，提取训练集预设的触发词";
+  const p = node.addWidget("button", "🎭 预设场合", null, () => openPresetPanel(node));
+  p.serialize = false;
+  p.tooltip = "从预设的中文描述里挑一个场景";
 }
 
 function localizeWidgets(node) {

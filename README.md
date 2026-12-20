@@ -1,4 +1,4 @@
-﻿# ComfyUI-Anima-Translator
+# ComfyUI-Anima-Translator
 
 面向 [Anima](https://huggingface.co/) 模型的提示词翻译节点：把中文画面描述翻成 Danbooru 标签（正面 + 负面），**纯离线**；先查本地词典，翻不出来的残片再交给工作流里的 CLIP 大模型（如 Qwen3-0.6B）补译。附带 LoRA 触发词面板和一个可直接运行的简单 Anima 工作流。
 
@@ -192,3 +192,39 @@ ComfyUI-Anima-Translator/
 ## License
 
 MIT —— 见 [LICENSE](LICENSE) 与 [CREDITS.md](CREDITS.md)。
+
+## 分段翻译模式（v1.4.0）
+
+节点上新增 `segment_mode` 开关和五个分段输入框，打开后分别翻译、再合成：
+
+| 输入框 | 内部名 | 内容 |
+|---|---|---|
+| 场景（背景） | `seg_scene` | 环境、地点、天气 |
+| 视角 | `seg_camera` | 镜头角度、景别、构图 |
+| 角色（动作神态） | `seg_character` | 人数、角色、发型表情、动作姿态 |
+| 服装 | `seg_clothes` | 服装、配饰、道具 |
+| 光影 | `seg_light` | 光线、色调、氛围 |
+
+打开方式：把「分段翻译模式」设为开，分别填五个框，`text` 留空即可。
+
+每个分段只保留属于该维度的标签（scene→场景类、camera→镜头类、character→人物/表情/姿态类、clothes→服装/道具类、light→光线类），所以五个框的配色、发型、视角不会互相污染。分段模式下不额外加细节层和组合扩写，输出更干净；关闭开关则恢复原样走整句翻译。
+
+```
+seg_scene     黄昏的图书馆里，两排书架之间   → bookshelf, between bookshelves, library, sunset
+seg_camera    四分之三侧脸，俯视            → three-quarter view, from above
+seg_character 绿发少女坐在书架间看书，龙角   → 1girl, green hair, dragon horns, sitting, reading, book
+seg_clothes   校服马甲                      → school uniform, vest
+seg_light     逆光，尘埃在光柱里浮动        → backlighting, god rays, dust motes
+```
+
+## 预设场合
+
+节点底部新增「🎭 预设场合」按钮，打开列出 13 个预设场景（黄昏图书馆、雨夜街头、夏日海边、樱花神社、雪天教室、天台、演唱会、赛博朋克、幻想森林、温泉、女仆咖啡厅、猫娘……），可按名称或分类筛选，点「填入中文框」替换当前中文，点「追加」接在原文后面。
+
+预设数据在 `presets.json`，加场景直接往里加一条：
+
+```json
+{"id": "my_scene", "name": "场景名", "category": "分类", "text": "中文描述"}
+```
+
+接口：`GET /anima-translator/presets`。
