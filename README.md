@@ -228,3 +228,9 @@ seg_light     逆光，尘埃在光柱里浮动        → backlighting, god ray
 ```
 
 接口：`GET /anima-translator/presets`。
+## v1.4.1 调整
+
+- 五个分段输入框**只在打开「分段翻译模式」时显示**；关闭时只显示「中文描述」（全局翻译框），两个输入模式互斥不会同时出现。
+- 分段模式下五个框都空时，自动回退用「中文描述」全局 text，不会输出空结果。
+- 预设支持自定义本地保存：预设面板右上角「＋ 保存当前为预设」把当前中文描述存成预设；自定义预设有「编辑 / 删除」；存在节点目录 `presets_user.json`（与内置 `presets.json` 分开），内置 13 条预设仍保留。
+- 新增接口：`POST /anima-translator/presets/save`、`POST /anima-translator/presets/delete`。

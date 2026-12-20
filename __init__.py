@@ -223,6 +223,13 @@ class AnimaPromptTranslator:
             segs = {"scene": seg_scene, "camera": seg_camera,
                     "character": seg_character, "clothes": seg_clothes,
                     "light": seg_light}
+            has_seg = any(str(v).strip() for v in segs.values())
+            if not has_seg:
+                # 五个分段框都空：直接用全局 text，避免分段模式输出空
+                pos, neg, report = _translate_full(
+                    text, nsfw, weights, use_llm, llm_mode,
+                    max_tokens, temperature, seed, clip, llm_prompt)
+                return (pos, neg, report)
             pos, neg, report, shown = ENGINE.translate_segments(segs, nsfw, weights)
             # 分段结果再走一次 LLM（如果有残片）
             if use_llm and clip is not None:
@@ -357,14 +364,77 @@ def _register_routes():
         name = request.query.get("name", "")
         return web.json_response(_lora_payload(name), dumps=_dumps)
 
+    def _preset_store():
+        """预设的本地存储文件（用户自定义预设，与内置 presets.json 分开）。"""
+        return os.path.join(HERE, "presets_user.json")
+
+    def _load_user_presets():
+        try:
+            with open(_preset_store(), encoding="utf-8") as f:
+                data = json.load(f)
+            return data.get("presets", []) if isinstance(data, dict) else []
+        except Exception:
+            return []
+
+    def _save_user_presets(presets):
+        try:
+            with open(_preset_store(), "w", encoding="utf-8") as f:
+                json.dump({"presets": presets}, f, ensure_ascii=False, indent=2)
+            return True
+        except Exception:
+            return False
+
     @routes.get("/anima-translator/presets")
     async def _api_presets(request):
         try:
             with open(os.path.join(HERE, "presets.json"), encoding="utf-8") as f:
                 data = json.load(f)
+            builtin = data.get("presets", [])
         except Exception:
-            data = {"presets": []}
-        return web.json_response(data, dumps=_dumps)
+            builtin = []
+        user = _load_user_presets()
+        merged = [dict(p, custom=True) for p in user] + [dict(p, custom=False) for p in builtin]
+        return web.json_response({"presets": merged}, dumps=_dumps)
+
+    @routes.post("/anima-translator/presets/save")
+    async def _api_presets_save(request):
+        try:
+            body = await request.json()
+        except Exception:
+            body = {}
+        name = str(body.get("name") or "").strip()
+        text = str(body.get("text") or "").strip()
+        category = str(body.get("category") or "自定义").strip() or "自定义"
+        preset_id = str(body.get("id") or "").strip()
+        if not name or not text:
+            return web.json_response({"ok": False, "error": "名称和描述都要填"}, dumps=_dumps)
+        presets = _load_user_presets()
+        if preset_id:
+            for p in presets:
+                if str(p.get("id")) == preset_id:
+                    p.update({"name": name, "text": text, "category": category})
+                    break
+            else:
+                presets.append({"id": preset_id, "name": name, "text": text, "category": category})
+        else:
+            presets.append({"id": "user_" + os.urandom(4).hex(),
+                            "name": name, "text": text, "category": category})
+        ok = _save_user_presets(presets)
+        return web.json_response({"ok": ok, "presets": presets}, dumps=_dumps)
+
+    @routes.post("/anima-translator/presets/delete")
+    async def _api_presets_delete(request):
+        try:
+            body = await request.json()
+        except Exception:
+            body = {}
+        preset_id = str(body.get("id") or "").strip()
+        if not preset_id:
+            return web.json_response({"ok": False, "error": "缺少 id"}, dumps=_dumps)
+        presets = _load_user_presets()
+        left = [p for p in presets if str(p.get("id")) != preset_id]
+        ok = _save_user_presets(left)
+        return web.json_response({"ok": ok, "presets": left}, dumps=_dumps)
 
     @routes.post("/anima-translator/add_alias")
     async def _api_add_alias(request):

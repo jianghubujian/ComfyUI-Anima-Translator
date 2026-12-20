@@ -100,6 +100,8 @@ const CSS = `
 .at-chip:hover{border-color:#d9b36c;color:#ffe3a3;}
 .at-chip i{display:block;font-style:normal;font-size:11px;color:#9a9a9a;margin-top:1px;}
 .at-empty{font-size:12px;color:#8a8a8a;}
+.at-input{background:#0f1114;color:#ddd;border:1px solid var(--border-color,#444);border-radius:7px;padding:6px 10px;font-size:12px;outline:none;}
+.at-input:focus{border-color:#d9b36c;}
 `;
 
 function injectCSS() {
@@ -337,10 +339,11 @@ async function openPresetPanel(node) {
   const mask = document.createElement("div");
   mask.className = "at-mask";
   mask.innerHTML = `
-    <div class="at-panel" style="width:min(900px,94vw);height:min(700px,90vh)">
+    <div class="at-panel" style="width:min(920px,94vw);height:min(760px,92vh)">
       <div class="at-head">
         <h3>🎭 预设场合</h3>
         <span class="at-note" id="pt-note">读取中…</span>
+        <button class="at-btn" id="pt-new" title="把当前「中文描述」存成预设">＋ 保存当前为预设</button>
         <button class="at-btn" id="pt-close">关闭</button>
       </div>
       <div class="at-bar">
@@ -348,6 +351,18 @@ async function openPresetPanel(node) {
         <select id="pt-cat" style="flex:0 0 160px"><option value="">全部分类</option></select>
       </div>
       <div class="at-body" id="pt-body"></div>
+      <div class="at-sec" id="pt-editor" style="margin:0 14px 12px;display:none">
+        <div class="at-sec-hd">
+          <span class="t" id="pe-title">新增预设</span>
+          <button class="at-btn" id="pe-save">保存</button>
+          <button class="at-btn" id="pe-cancel">取消</button>
+        </div>
+        <div style="display:flex;gap:8px;margin-bottom:8px">
+          <input id="pe-name" class="at-input" placeholder="预设名称" style="flex:1" />
+          <input id="pe-cat" class="at-input" placeholder="分类（默认：自定义）" style="flex:0 0 180px" />
+        </div>
+        <textarea id="pe-text" class="at-input" placeholder="中文描述" style="width:100%;height:80px;box-sizing:border-box"></textarea>
+      </div>
     </div>`;
   document.body.appendChild(mask);
   presetMask = mask;
@@ -360,27 +375,31 @@ async function openPresetPanel(node) {
   });
 
   let all = [];
-  try {
-    const r = await api.fetchApi(API + "/presets", { cache: "no-store" });
-    const j = await r.json();
-    all = j.presets || [];
-  } catch (e) {
-    $("pt-note").textContent = "读取预设失败";
-    return;
-  }
-  if (!all.length) { $("pt-note").textContent = "没有预设"; return; }
-  $("pt-note").textContent = "";
+  let editingId = null;
 
-  const cats = [...new Set(all.map((p) => p.category || "其他"))];
-  const catSel = $("pt-cat");
-  cats.forEach((c) => {
-    const o = document.createElement("option");
-    o.value = c; o.textContent = c; catSel.appendChild(o);
-  });
+  async function reload() {
+    try {
+      const r = await api.fetchApi(API + "/presets", { cache: "no-store" });
+      const j = await r.json();
+      all = j.presets || [];
+    } catch (e) {
+      all = [];
+    }
+    // 重建分类下拉
+    const catSel = $("pt-cat");
+    const cur = catSel.value;
+    catSel.innerHTML = '<option value="">全部分类</option>';
+    [...new Set(all.map((p) => p.category || "其他"))].forEach((c) => {
+      const o = document.createElement("option");
+      o.value = c; o.textContent = c; catSel.appendChild(o);
+    });
+    if (cur) catSel.value = cur;
+    render();
+  }
 
   function render() {
     const kw = ($("pt-search").value || "").toLowerCase();
-    const cat = catSel.value;
+    const cat = $("pt-cat").value;
     const list = all.filter((p) => {
       if (cat && (p.category || "其他") !== cat) return false;
       if (kw && !((p.name || "").toLowerCase().includes(kw) || (p.text || "").toLowerCase().includes(kw))) return false;
@@ -399,13 +418,19 @@ async function openPresetPanel(node) {
       sec.className = "at-sec";
       const hd = document.createElement("div");
       hd.className = "at-sec-hd";
+      const badge = p.custom ? '<span class="at-empty" style="color:#7aa2ff">自定义</span>' : "";
       hd.innerHTML = `<span class="t">${escapeHtml(p.name)}</span>
-        <span class="at-empty">${escapeHtml(p.category || "")}</span>
+        <span class="at-empty">${escapeHtml(p.category || "")}</span>${badge}
         <button class="at-btn" data-act="use">填入中文框</button>
         <button class="at-btn" data-act="append">追加</button>`;
+      if (p.custom) {
+        hd.innerHTML += `<button class="at-btn" data-act="edit">编辑</button>
+          <button class="at-btn" data-act="del">删除</button>`;
+      }
       const desc = document.createElement("div");
       desc.className = "at-empty";
       desc.style.padding = "0 4px 4px";
+      desc.style.whiteSpace = "pre-wrap";
       desc.textContent = p.text;
       sec.appendChild(hd);
       sec.appendChild(desc);
@@ -423,12 +448,61 @@ async function openPresetPanel(node) {
         insertText(node, p.text);
         $("pt-note").textContent = "已追加：" + p.name;
       };
+      const editBtn = hd.querySelector('[data-act="edit"]');
+      if (editBtn) editBtn.onclick = () => openEditor(p);
+      const delBtn = hd.querySelector('[data-act="del"]');
+      if (delBtn) delBtn.onclick = async () => {
+        await api.fetchApi(API + "/presets/delete", {
+          method: "POST", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ id: p.id }),
+        });
+        $("pt-note").textContent = "已删除：" + p.name;
+        reload();
+      };
       body.appendChild(sec);
     });
   }
+
+  function openEditor(p) {
+    editingId = p && p.id ? p.id : null;
+    $("pe-title").textContent = editingId ? "编辑预设" : "新增预设";
+    $("pe-name").value = p ? p.name : "";
+    $("pe-cat").value = p ? (p.category || "") : "";
+    $("pe-text").value = p ? (p.text || "") : "";
+    $("pt-editor").style.display = "";
+    $("pe-name").focus();
+  }
+
+  $("pt-new").onclick = () => {
+    const w = (node.widgets || []).find((w) => w.name === "text");
+    const cur = w ? String(w.value || "").trim() : "";
+    openEditor(cur ? { name: "", category: "自定义", text: cur } : null);
+  };
+  $("pe-cancel").onclick = () => { $("pt-editor").style.display = "none"; editingId = null; };
+  $("pe-save").onclick = async () => {
+    const name = $("pe-name").value.trim();
+    const text = $("pe-text").value.trim();
+    const category = $("pe-cat").value.trim() || "自定义";
+    if (!name || !text) { $("pt-note").textContent = "名称和描述都要填"; return; }
+    try {
+      await api.fetchApi(API + "/presets/save", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ id: editingId || "", name, text, category }),
+      });
+    } catch (e) {
+      $("pt-note").textContent = "保存失败";
+      return;
+    }
+    $("pt-editor").style.display = "none";
+    editingId = null;
+    $("pt-note").textContent = "已保存：" + name;
+    reload();
+  };
+
   $("pt-search").addEventListener("input", render);
-  catSel.addEventListener("change", render);
-  render();
+  $("pt-cat").addEventListener("change", render);
+  $("pt-note").textContent = "";
+  reload();
 }
 
 function addButton(node) {
@@ -440,6 +514,43 @@ function addButton(node) {
   const p = node.addWidget("button", "🎭 预设场合", null, () => openPresetPanel(node));
   p.serialize = false;
   p.tooltip = "从预设的中文描述里挑一个场景";
+}
+
+
+// ── 分段翻译模式的五个输入框：只在 segment_mode 打开时显示 ──────────
+const SEG_WIDGETS = ["seg_scene", "seg_camera", "seg_character", "seg_clothes", "seg_light"];
+const SEG_HIDE_KEYS = ["text", ...SEG_WIDGETS];   // 分段模式时隐藏全局 text
+
+function applySegmentVisibility(node) {
+  const wm = (node.widgets || []).find((w) => w.name === "segment_mode");
+  const on = !!(wm && wm.value);
+  for (const w of (node.widgets || [])) {
+    if (SEG_WIDGETS.includes(w.name)) {
+      w.hidden = !on;
+    } else if (w.name === "text") {
+      // 分段模式下隐藏「中文描述」，避免两个输入框同时出现
+      w.hidden = on;
+    }
+  }
+  // 重新排版
+  if (typeof node.computeSize === "function") {
+    const sz = node.computeSize();
+    if (sz) node.size = [Math.max(node.size[0], sz[0]), sz[1]];
+  }
+  if (node.setDirtyCanvas) node.setDirtyCanvas(true, true);
+  if (app.graph) app.graph.setDirtyCanvas(true, true);
+}
+
+function wireSegmentToggle(node) {
+  const wm = (node.widgets || []).find((w) => w.name === "segment_mode");
+  if (!wm || wm.__atSegWired) return;
+  wm.__atSegWired = true;
+  const orig = wm.callback;
+  wm.callback = function (v) {
+    const r = orig ? orig.apply(this, arguments) : undefined;
+    applySegmentVisibility(node);
+    return r;
+  };
 }
 
 function localizeWidgets(node) {
@@ -470,6 +581,8 @@ app.registerExtension({
       localizeWidgets(this);
       localizeSlots(this);
       if (BUTTON_TYPES.has(nodeData.name)) addButton(this);
+      wireSegmentToggle(this);
+      applySegmentVisibility(this);
       return r;
     };
     // 读取工作流时 inputs/outputs 会被重建，配置完再刷一次标签
@@ -478,6 +591,8 @@ app.registerExtension({
       const r = onConfigure ? onConfigure.apply(this, arguments) : undefined;
       localizeWidgets(this);
       localizeSlots(this);
+      wireSegmentToggle(this);
+      applySegmentVisibility(this);
       return r;
     };
   },
