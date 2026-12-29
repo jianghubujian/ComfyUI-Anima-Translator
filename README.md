@@ -234,3 +234,23 @@ seg_light     逆光，尘埃在光柱里浮动        → backlighting, god ray
 - 分段模式下五个框都空时，自动回退用「中文描述」全局 text，不会输出空结果。
 - 预设支持自定义本地保存：预设面板右上角「＋ 保存当前为预设」把当前中文描述存成预设；自定义预设有「编辑 / 删除」；存在节点目录 `presets_user.json`（与内置 `presets.json` 分开），内置 13 条预设仍保留。
 - 新增接口：`POST /anima-translator/presets/save`、`POST /anima-translator/presets/delete`。
+## 可选下载：LoRA 权重
+
+下面两个 LoRA 是**可选项**，不装插件和示例工作流照样能用（示例工作流默认 40 步 cfg4.0，不需要加速 LoRA）。
+
+| 文件 | 大小 | 说明 |
+|---|---|---|
+| `si.safetensors` | 132 MB | 角色 LoRA：祀（Arknights），触发词 `si \(arknights\)` |
+| `anima-official-lora.safetensors` | 142 MB | Anima 官方加速 LoRA（原文件名 官方lora.safetensors），装了它可把示例工作流减步 |
+
+下载页：https://github.com/jianghubujian/ComfyUI-Anima-Translator/releases/tag/v1.4.2
+
+**放哪里**：放进 `ComfyUI/models/loras/anima/`（或你 loras 目录下的 anima 子目录）。
+
+**要不要装**：
+
+- 不装：照常使用，示例工作流用默认 40 步。
+- 想画祀：装 `si.safetensors`，在翻译器节点点「📦 选择 LoRA / 触发词」选它、插入触发词。
+- 想提速：装 `anima-official-lora.safetensors` 接到 UNETLoader 后面，按示例工作流 Note 里的减步数设置。
+
+许可证归原作者所有，这里仅作转载；若权利人要求可随时移除。
