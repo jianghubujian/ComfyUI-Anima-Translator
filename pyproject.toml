@@ -1,7 +1,7 @@
-﻿[project]
+[project]
 name = "comfyui-anima-translator"
 version = "1.5.0"
-description = "Chinese to Danbooru tag translator for Anima in ComfyUI, offline dictionary plus workflow CLIP fallback translation, with a LoRA trigger word panel."
+description = "Chinese prompt translator for ComfyUI with three model profiles (Anima tags, MOSS-Image / Krea2 natural language), offline dictionary plus workflow CLIP fallback translation, LoRA trigger panel, segment mode and scene presets."
 license = { text = "MIT" }
 requires-python = ">=3.10"
 classifiers = [
