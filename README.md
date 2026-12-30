@@ -104,12 +104,13 @@ k2  ：1girl with green hair, wearing school uniform and vest, is sitting in boo
 每个分段只保留属于该维度的标签（scene→场景类、camera→镜头类、character→人物/表情/姿态类、clothes→服装/道具类、light→光线类），所以分段之间不会互相污染。分段模式不额外加细节层和组合扩写，输出更干净。
 
 ```
-seg_scene     黄昏的图书馆里，两排书架之间   → bookshelf, between bookshelves, library, sunset
-seg_camera    四分之三侧脸，俯视            → from above
-seg_character 绿发少女坐在书架间看书，龙角   → 1girl, green hair, dragon horns, sitting, reading, book
-seg_clothes   校服马甲                      → school uniform, vest
-seg_light     逆光，尘埃在光柱里浮动        → backlighting, god rays, light rays, dust motes
+seg_scene     黄昏的图书馆里，两排书架之间   → bookshelf, between bookshelves, (library:1.25), (sunset:1.25), soft lighting
+seg_camera    四分之三侧脸，俯视            → (from above:1.25)
+seg_character 绿发少女坐在书架间看书，龙角   → (1girl:1.1), (solo:1.1), green hair, (dragon horns:1.2), sitting, (reading:1.2), (book:1.2), individual hair strands
+seg_clothes   校服马甲                      → (school uniform:1.2), vest
+seg_light     逆光，尘埃在光柱里浮动        → (backlighting:1.2), (god rays:1.25), (light rays:1.25), soft lighting, dust motes
 ```
+（以上为默认加权开启时的输出，关掉「标签加权」就没有 `(tag:1.x)` 括号。）
 
 五个框都空时回退用「中文描述」全局 text，不会输出空结果。
 
