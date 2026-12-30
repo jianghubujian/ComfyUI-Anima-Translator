@@ -142,8 +142,24 @@ def _merge_tags(pos, new_tags, weights):
 
 
 def _translate_full(text, nsfw, weights, use_llm, llm_mode,
-                    max_tokens, temperature, seed, clip=None, llm_prompt=""):
+                    max_tokens, temperature, seed, clip=None, llm_prompt="", model="anima"):
     """词典翻译 →（可选）CLIP 大模型补翻译 → 返回 (正面, 负面, 报告)。"""
+    if (model or "anima").lower() in ("moss", "k2"):
+        mr = ENGINE.translate_model(text, model, nsfw, weights)
+        pos, neg = mr["positive"], mr["negative"]
+        report = mr.get("report", "")
+        if use_llm and clip is not None:
+            try:
+                tpl = llm_prompt.strip() or (_LLM_PROMPT_NSFW if nsfw else _LLM_PROMPT_SFW)
+                prompt = tpl.replace("{text}", text)
+                raw = _generate_with_clip(clip, prompt, max_tokens, temperature, seed)
+                tags = _parse_llm_tags(raw)
+                if tags:
+                    pos = pos + ", " + ", ".join(tags)
+                    report += f" | LLM +{len(tags)}"
+            except Exception as exc:  # noqa: BLE001
+                report += " | LLM 失败: " + str(exc)[:80]
+        return pos, neg, report
     res = ENGINE.translate(text, nsfw, weights)
     pos, neg = res["positive"], res["negative"]
     notes = [f"词条命中 {res.get('hits', 0)}"]
@@ -190,6 +206,7 @@ class AnimaPromptTranslator:
         return {
             "required": {
                 "text": ("STRING", {"multiline": True, "default": "", "dynamicPrompts": False}),
+                "model": (["anima", "moss", "k2"], {"default": "anima"}),
                 "nsfw": ("BOOLEAN", {"default": False}),
                 "weights": ("BOOLEAN", {"default": True}),
                 "use_llm": ("BOOLEAN", {"default": True}),
@@ -215,9 +232,9 @@ class AnimaPromptTranslator:
     FUNCTION = "run"
     CATEGORY = CATEGORY
 
-    def run(self, text, nsfw, weights, use_llm, llm_mode,
-            max_tokens, temperature, seed, segment_mode=False,
-            seg_scene="", seg_camera="", seg_character="",
+    def run(self, text, model="anima", nsfw=False, weights=True, use_llm=True,
+            llm_mode="仅未识别片段", max_tokens=100, temperature=0.3, seed=0,
+            segment_mode=False, seg_scene="", seg_camera="", seg_character="",
             seg_clothes="", seg_light="", clip=None, llm_prompt=""):
         if segment_mode:
             segs = {"scene": seg_scene, "camera": seg_camera,
@@ -228,9 +245,16 @@ class AnimaPromptTranslator:
                 # 五个分段框都空：直接用全局 text，避免分段模式输出空
                 pos, neg, report = _translate_full(
                     text, nsfw, weights, use_llm, llm_mode,
-                    max_tokens, temperature, seed, clip, llm_prompt)
+                    max_tokens, temperature, seed, clip, llm_prompt, model)
                 return (pos, neg, report)
             pos, neg, report, shown = ENGINE.translate_segments(segs, nsfw, weights)
+            if (model or "anima").lower() in ("moss", "k2"):
+                # 分段合并后的标签串再转成自然语言
+                mr = ENGINE.translate_model(
+                    "，".join(v for v in segs.values() if str(v).strip()),
+                    model, nsfw, weights)
+                pos, neg = mr["positive"], mr["negative"]
+                report = mr.get("report", report)
             # 分段结果再走一次 LLM（如果有残片）
             if use_llm and clip is not None:
                 all_text = "，".join(v for v in segs.values() if v.strip())
@@ -248,7 +272,7 @@ class AnimaPromptTranslator:
             return (pos, neg, report)
         pos, neg, report = _translate_full(
             text, nsfw, weights, use_llm, llm_mode,
-            max_tokens, temperature, seed, clip, llm_prompt)
+            max_tokens, temperature, seed, clip, llm_prompt, model)
         return (pos, neg, report)
 
 
@@ -322,6 +346,9 @@ def _lora_payload(lora_name):
     top = [t for t, _ in sorted(freq.items(), key=lambda x: -x[1])[:24]]
     char_tags = [t for t in top if "(" in t or "\\(" in t]
 
+    # 手动写入的触发词（有些 LoRA 原文件没有触发词，用户可自己写）
+    manual = _load_lora_trigger(lora_name)
+
     return {
         "name": lora_name,
         "arch": arch,
@@ -331,11 +358,55 @@ def _lora_payload(lora_name):
         "tensor_count": len(tensors),
         "size_mb": round(os.path.getsize(path) / 1024 / 1024, 1),
         "triggers": triggers,
+        "manual_triggers": manual,
         "char_tags": char_tags,
         "top_tags": top,
         "explained": [{"tag": t, "cn": _explain(t)} for t in top[:16]],
         "has_meta": bool(triggers or top),
     }
+
+
+_LORA_TRIGGER_FILE = "lora_triggers.json"
+
+
+def _load_lora_trigger(lora_name):
+    """读取某个 LoRA 的手动触发词（本地文件 lora_triggers.json）。"""
+    try:
+        with open(os.path.join(HERE, _LORA_TRIGGER_FILE), encoding="utf-8") as f:
+            data = json.load(f)
+        if isinstance(data, dict):
+            v = data.get(lora_name)
+            if isinstance(v, list):
+                return [str(x).strip() for x in v if str(x).strip()]
+            if isinstance(v, str) and v.strip():
+                return [v.strip()]
+    except Exception:
+        pass
+    return []
+
+
+def _save_lora_trigger(lora_name, words):
+    """把某个 LoRA 的手动触发词写入本地文件。"""
+    try:
+        path = os.path.join(HERE, _LORA_TRIGGER_FILE)
+        data = {}
+        if os.path.exists(path):
+            try:
+                with open(path, encoding="utf-8") as f:
+                    d = json.load(f)
+                if isinstance(d, dict):
+                    data = d
+            except Exception:
+                data = {}
+        if words:
+            data[lora_name] = words
+        else:
+            data.pop(lora_name, None)
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(data, f, ensure_ascii=False, indent=2)
+        return True
+    except Exception:
+        return False
 
 
 def _register_routes():
@@ -435,6 +506,27 @@ def _register_routes():
         left = [p for p in presets if str(p.get("id")) != preset_id]
         ok = _save_user_presets(left)
         return web.json_response({"ok": ok, "presets": left}, dumps=_dumps)
+
+    @routes.get("/anima-translator/lora_trigger")
+    async def _api_lora_trigger_get(request):
+        name = request.query.get("name", "")
+        return web.json_response({"name": name, "triggers": _load_lora_trigger(name)}, dumps=_dumps)
+
+    @routes.post("/anima-translator/lora_trigger")
+    async def _api_lora_trigger_save(request):
+        try:
+            body = await request.json()
+        except Exception:
+            body = {}
+        name = str(body.get("name") or "").strip()
+        words = body.get("triggers") or []
+        if isinstance(words, str):
+            words = [w.strip() for w in words.replace("，", ",").split(",") if w.strip()]
+        words = [str(w).strip() for w in words if str(w).strip()]
+        if not name:
+            return web.json_response({"ok": False, "error": "缺少 LoRA 名"}, dumps=_dumps)
+        ok = _save_lora_trigger(name, words)
+        return web.json_response({"ok": ok, "triggers": words}, dumps=_dumps)
 
     @routes.post("/anima-translator/add_alias")
     async def _api_add_alias(request):

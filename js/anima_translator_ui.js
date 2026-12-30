@@ -21,6 +21,7 @@ const API = "/anima-translator";
 // 节点控件的中文显示名（只改 label，不改 name —— name 是工作流契约）
 const WIDGET_LABELS = {
   text: "中文描述",
+  model: "目标模型",
   nsfw: "18+ 模式",
   weights: "标签加权",
   use_llm: "大模型补翻译",
@@ -40,6 +41,7 @@ const WIDGET_LABELS = {
 
 const WIDGET_TIPS = {
   text: "输入中文画面描述",
+  model: "anima=Danbooru 标签串；moss/K2=自然语言描述（对应各自模型风格）",
   nsfw: "打开后启用 NSFW 词条与提示词模板",
   weights: "输出 (tag:1.2) 权重写法",
   use_llm: "词库翻不出的残片交给工作流里的 CLIP 大模型翻译",
@@ -249,6 +251,37 @@ async function openPanel(node) {
     body.appendChild(section("触发词（训练预设）", trigs,
       d.has_meta ? "（此 LoRA 没写触发词，靠下面的训练标签激活）" : "（没有训练元数据）"));
 
+    // 手动触发词（用于原 LoRA 没有触发词的情况）
+    const manual = (d.manual_triggers || []).map((t) => ({ tag: t }));
+    const manualSec = section("手动触发词（自己写，保存在本地）", manual, "（还没有手动触发词）");
+    const editRow = document.createElement("div");
+    editRow.className = "at-chips";
+    editRow.style.marginTop = "6px";
+    const inp = document.createElement("input");
+    inp.className = "at-input";
+    inp.style.flex = "1";
+    inp.placeholder = "输入触发词，逗号分隔，如 si \(arknights\)";
+    inp.value = (d.manual_triggers || []).join(", ");
+    const saveBtn = document.createElement("button");
+    saveBtn.className = "at-btn";
+    saveBtn.textContent = "保存触发词";
+    saveBtn.onclick = async () => {
+      const words = inp.value.split(/[,，]/).map((x) => x.trim()).filter(Boolean);
+      try {
+        const r = await api.fetchApi(API + "/lora_trigger", {
+          method: "POST", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ name: d.name, triggers: words }),
+        });
+        const j = await r.json();
+        if (j.ok) { $("at-note").textContent = "已保存手动触发词"; loadLora(); }
+        else { $("at-note").textContent = "保存失败"; }
+      } catch (e) { $("at-note").textContent = "保存失败"; }
+    };
+    editRow.appendChild(inp);
+    editRow.appendChild(saveBtn);
+    manualSec.appendChild(editRow);
+    body.appendChild(manualSec);
+
     // 训练标签 + 中文
     const tags = (d.explained || []).map((e) => ({ tag: e.tag, cn: e.cn }));
     body.appendChild(section("训练标签（点击插入）", tags, "（没有训练标签库）"));
@@ -263,7 +296,8 @@ async function openPanel(node) {
     btn.className = "at-btn";
     btn.textContent = "把当前 LoRA 写进词库（别名 = 文件名）";
     btn.onclick = async () => {
-      const tag = (d.char_tags && d.char_tags[0]) ||
+      const tag = (d.manual_triggers && d.manual_triggers[0]) ||
+        (d.char_tags && d.char_tags[0]) ||
         (d.triggers && d.triggers[0]) ||
         (d.top_tags && d.top_tags[0]) || "";
       if (!tag) { $("at-note").textContent = "没有可写入的触发词"; return; }

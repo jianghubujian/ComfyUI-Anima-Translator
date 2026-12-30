@@ -1158,6 +1158,289 @@ def translate_segments(segments, nsfw: bool = False, weights: bool = True):
     return pos, neg, report, shown
 
 
+
+# ---------------------------------------------------------------- 模型版本（MOSS / Krea2）
+# Anima 吃 Danbooru 标签串；MOSS 和 Krea2 更吃自然语言，所以把标签结果再组织成句子。
+
+MODELS = ("anima", "moss", "k2")
+
+# MOSS 官方推荐的负面 tag（官方向导）
+MOSS_NEG = "nsfw, worst quality, bad anatomy, watermark, jpeg artifact"
+# Krea2 负面：短、干净（长串对 Krea2 没用）
+K2_NEG = "worst quality, low quality, lowres, blurry, bad anatomy, bad hands, extra fingers, watermark, signature, text, logo"
+
+# 从词典分类里提炼可读的「场景/人物」短语
+_CAT_ORDER = ("count", "character", "body", "hair", "eyes", "face", "emotion",
+              "clothes", "pose", "action", "camera", "scene", "light", "style", "prop", "nsfw")
+
+
+def _tag_category_map():
+    """标签 → 分类（取第一个命中的分类）。用于把命中标签按维度分组。"""
+    m = {}
+    for c in ORDER:
+        for it in DICT.get(c, []):
+            for t in str(it["tag"]).split(","):
+                m.setdefault(t.strip().lower(), c)
+    return m
+
+
+def _split_tags(pos: str):
+    out = []
+    for raw in pos.split(","):
+        t = raw.strip()
+        if not t:
+            continue
+        out.append(t)
+    return out
+
+
+def _strip_quality(tags):
+    q = {"masterpiece", "best quality", "very awa", "newest", "highres", "absurdres"}
+    return [t for t in tags if t.lower().strip("()").split(":")[0].strip() not in q]
+
+
+def _natural_from_tags(tags, with_weights=False):
+    """把标签序列转成自然语言：MOSS/K2 大概能读的英文短语串。"""
+    phrases = []
+    for t in tags:
+        raw = t.strip()
+        if not raw:
+            continue
+        core = raw
+        if not with_weights:
+            core = re.sub(r"^\((.+?):[\d.]+\)$", r"\1", raw)
+        core = core.replace("\\", "").replace("_", " ").strip()
+        if core:
+            phrases.append(core)
+    return ", ".join(phrases)
+
+
+# ---- 自然语言句子生成 -------------------------------------------------
+
+# 生成句子时各维度最多取几个词（太多会读起来像 tag 串）
+_SENT_LIMITS = {"who": 2, "look": 4, "wear": 3, "pose": 2, "scene": 2, "light": 2}
+
+# 分类关键词（判断一个标签属于哪个维度）
+_DIM_KEYS = {
+    "who": ("1girl", "1boy", "2girls", "2boys", "solo", "mature female", "multiple"),
+    "look": ("hair", "eyes", "breasts", "body", "skin", "ears", "horns", "tail",
+             "wings", "fangs", "abs", "thighs", "mole", "tattoo"),
+    "wear": ("shirt", "dress", "skirt", "uniform", "vest", "bikini", "coat", "jacket",
+             "pants", "shorts", "gloves", "boots", "socks", "hat", "glasses", "collar",
+             "ribbon", "bow", "armor", "apron", "cape", "swimsuit", "kimono", "yukata",
+             "sweater", "hoodie", "necklace", "choker", "belt", "scarf", "leotard"),
+    "pose": ("sitting", "standing", "lying", "prone", "on back", "on stomach",
+             "kneeling", "squatting", "reading", "holding", "looking", "reclining",
+             "leaning", "sleeping", "face-to-face", "crossed legs",
+             "arms up", "hand on", "hand in", "own hands"),
+    "scene": ("library", "bookshelf", "room", "street", "pool", "beach", "classroom",
+              "outdoor", "indoor", "floor", "table", "window", "sky", "sunset", "night",
+              "forest", "garden", "city", "station", "shrine", "castle", "field",
+              "between bookshelves", "poolside", "bed", "couch", "desk", "hallway"),
+    "light": ("light", "backlight", "sunlight", "shadow", "ray", "glow", "dusk",
+              "lamplight", "moonlight", "sunset", "evening", "god rays"),
+    "face": ("blush", "smile", "smiling", "expressionless", "tears", "crying", "shy",
+             "embarrassed", "closed eyes", "open mouth", "looking at viewer"),
+}
+
+
+def _plain(t):
+    """把 (tag:1.2) 变成 tag，去转义、去下划线。"""
+    t = str(t).strip()
+    t = re.sub(r"^\((.+?):[\d.]+\)$", r"\1", t)
+    t = t.replace("\\", "").replace("_", " ").strip()
+    return t
+
+
+def _classify(tag):
+    low = tag.lower()
+    for dim, keys in _DIM_KEYS.items():
+        if any(k in low for k in keys):
+            return dim
+    return None
+
+
+def _pick_sentence_parts(pos):
+    """从标签串里按维度挑出句子用的词，返回 dict。
+
+    优先级：先选简单名词短语，跳过 details / abstract 类的词。
+    """
+    tags = [_plain(t) for t in _strip_quality(_split_tags(pos))]
+    skip = {"detailed face", "detailed eyes", "detailed clothes", "detailed background",
+            "detailed skin", "detailed hair", "individual hair strands", "natural pose",
+            "weight shift", "fabric tension", "fabric folds", "clothing wrinkles",
+            "soft lighting", "volumetric lighting", "light and shadow contrast",
+            "detailed background", "environment details", "clean composition",
+            "single subject focus", "soft skin shading", "eyelashes"}
+    groups = {}
+    for t in tags:
+        if not t or t in skip:
+            continue
+        # 细节类短语不该进句子的名词位（否则像 "room interior details" 会误进 look）
+        low0 = t.lower()
+        if "details" in low0 or low0.startswith("detailed "):
+            continue
+        # 颜色词（绿发/白发）不带 hair 后缀时会进 look 也不影响
+        low = t.lower()
+        for dim in ("who", "look", "wear", "pose", "scene", "light"):
+            if any(k in low for k in _DIM_KEYS[dim]):
+                groups.setdefault(dim, []).append(t)
+                break
+    # 去重保留少量
+    out = {}
+    for dim, items in groups.items():
+        lim = _SENT_LIMITS.get(dim, 3)
+        seen, kept = set(), []
+        for it in items:
+            if it.lower() not in seen:
+                seen.add(it.lower())
+                kept.append(it)
+            if len(kept) >= lim:
+                break
+        out[dim] = kept
+    return out
+
+
+def _join_words(words, sep=", "):
+    words = [w for w in words if w]
+    if not words:
+        return ""
+    if len(words) == 1:
+        return words[0]
+    return sep.join(words[:-1]) + " and " + words[-1]
+
+
+def _sentence_from_tags(pos, facts=None):
+    """用模板拼 2-4 句英文描述。
+
+    结构：
+      A girl with green hair and horns, wearing a school uniform and a vest,
+      is sitting in a library. She looks shy. Soft evening light and backlighting.
+    """
+    parts = _pick_sentence_parts(pos)
+    who_all = parts.get("who", [])
+    who = [w for w in who_all if not w.lower().startswith("solo")]
+    look = [t for t in parts.get("look", []) if any(k in t for k in
+            ("hair", "eyes", "horns", "ears", "tail", "wings"))][:3]
+    wear = parts.get("wear", [])[:3]
+    pose = parts.get("pose", [])[:2]
+    scene = [t for t in parts.get("scene", [])
+             if "atmosphere" not in t and "moment" not in t and "details" not in t][:1]
+    light = parts.get("light", [])[:2]
+    face = parts.get("face", [])[:2]
+
+    # 人数：多个 count 词只留第一个（2girls 优先于 1girl）
+    subj = who[0] if who else ""
+
+    s = []
+    plural = bool(subj and (subj.startswith("2") or subj.startswith("3") or subj.startswith("multiple") or "girls" in subj or "boys" in subj))
+    be = "are" if plural else "is"
+    if subj or look:
+        if subj:
+            head = subj
+        else:
+            head = "A figure"
+        if look:
+            head += " with " + _join_words(look)
+        s.append(head)
+    if wear:
+        s.append("wearing " + _join_words(wear))
+    if pose:
+        s.append(be + " " + _join_words(pose))
+    if scene:
+        s.append("in " + _join_words(scene))
+    if s:
+        # 拼成一句："1girl with green hair, wearing ..., is sitting in a library."
+        first = s[0]
+        rest = s[1:]
+        # 把 wearing 并入第一句；is ... 也并入
+        sentence = first
+        for r in rest:
+            if r.startswith("wearing"):
+                sentence += ", " + r
+            elif r.startswith("is ") or r.startswith("are "):
+                sentence += ", " + r
+            elif r.startswith("in "):
+                sentence += " " + r
+        if not sentence.endswith("."):
+            sentence += "."
+        out_sents = [sentence]
+    else:
+        out_sents = []
+    if face:
+        out_sents.append("She looks " + _join_words(face) + ".")
+    if light:
+        out_sents.append(_join_words(light) + ".")
+    return " ".join(out_sents).strip()
+
+
+def _expanded_tags_for_model(res):
+    """把 Anima 结果里所有可读短语集中起来（细节 + 组合扩写 + 残片）。"""
+    out = []
+    for key in ("details", "composites"):
+        for t in res.get(key) or []:
+            out.append(t)
+    if res.get("fallback"):
+        out.append(res["fallback"])
+    return out
+
+
+def _extra_words(res, sentence, limit=6):
+    """句尾补的细节短语：details / composites / fallback 里句子没提到的。"""
+    low = sentence.lower()
+    out = []
+    for t in _expanded_tags_for_model(res):
+        for piece in str(t).split(","):
+            p = _plain(piece)
+            if p and p.lower() not in low and p not in out:
+                out.append(p)
+        if len(out) >= limit:
+            break
+    return out[:limit]
+
+
+def translate_moss(text: str, nsfw: bool = False, weights: bool = True):
+    """MOSS-Image：自然语言段落 + 少量补词。"""
+    res = translate(text, nsfw, weights)
+    sentence = _sentence_from_tags(res["positive"])
+    extra = _extra_words(res, sentence, limit=6)
+    if sentence:
+        pos = sentence + (" " + ", ".join(extra) if extra else "")
+    else:
+        pos = _natural_from_tags(_strip_quality(_split_tags(res["positive"])), with_weights=False)
+    neg = MOSS_NEG.replace("nsfw, ", "") if nsfw else MOSS_NEG
+    report = f"MOSS · 命中 {res.get('hits', 0)} 词条 · 自然语言 {len(sentence.split())} 词"
+    return {"positive": pos, "negative": neg, "report": report,
+            "fallback": res.get("fallback", ""), "untranslated": res.get("untranslated", [])}
+
+
+def translate_k2(text: str, nsfw: bool = False, weights: bool = True):
+    """Krea2：自然语言 + 少量补词（构图听话、程度准）。"""
+    res = translate(text, nsfw, weights)
+    sentence = _sentence_from_tags(res["positive"])
+    extra = _extra_words(res, sentence, limit=5)
+    if sentence:
+        pos = sentence + (" " + ", ".join(extra) if extra else "")
+    else:
+        pos = _natural_from_tags(_strip_quality(_split_tags(res["positive"])), with_weights=False)
+    report = f"K2 · 命中 {res.get('hits', 0)} 词条 · 自然语言 {len(sentence.split())} 词"
+    return {"positive": pos, "negative": K2_NEG, "report": report,
+            "fallback": res.get("fallback", ""), "untranslated": res.get("untranslated", [])}
+
+
+def translate_model(text: str, model: str = "anima", nsfw: bool = False, weights: bool = True):
+    """按模型版本翻译。anima=原标签串，moss/k2=自然语言版本。"""
+    m = (model or "anima").lower()
+    if m == "moss":
+        return translate_moss(text, nsfw, weights)
+    if m == "k2":
+        return translate_k2(text, nsfw, weights)
+    r = translate(text, nsfw, weights)
+    r["report"] = f"Anima · 命中 {r.get('hits', 0)} 词条"
+    return r
+
+
+
 def translate(text: str, nsfw: bool, weights: bool = True):
     # 比喻和动宾模板必须先于标签匹配，否则关键词会被词库先吃掉
     pre_phrases, text2 = apply_patterns(METAPHORS, text)

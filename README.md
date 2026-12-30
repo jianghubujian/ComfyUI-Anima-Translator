@@ -254,3 +254,32 @@ seg_light     逆光，尘埃在光柱里浮动        → backlighting, god ray
 - 想提速：装 `anima-official-lora.safetensors` 接到 UNETLoader 后面，按示例工作流 Note 里的减步数设置。
 
 许可证归原作者所有，这里仅作转载；若权利人要求可随时移除。
+## MOSS / K2 模型版本（v1.5.0）
+
+节点新增 `model` 下拉（显示为「目标模型」），三个选项：
+
+| 选项 | 输出形态 | 适配模型 |
+|---|---|---|
+| `anima` | Danbooru 标签串 + 权重 `(tag:1.2)` | Anima |
+| `moss` | 英文自然语言句子 + 少量补充短语 | MOSS-Image |
+| `k2` | 英文自然语言句子 + 少量补充短语 | Krea2 |
+
+**同一套词典**，只是把标签结果按模型风格重组：
+
+- `anima`：保持原有标签串（含权重、细节层、组合扩写）
+- `moss` / `k2`：把标签按 人数→外观→服装→姿势→场景→光线 拼成英文句子，例如：
+
+```
+输入：黄昏的图书馆里，绿发少女坐在两排书架之间，一手托腮一手翻着书页，校服马甲，逆光，尘埃在光柱里浮动
+
+anima：masterpiece, best quality, ..., (1girl:1.1), (solo:1.1), green hair, (school uniform:1.2), vest, sitting, ...
+moss ：1girl with green hair, wearing school uniform and vest, is sitting in bookshelf. evening and backlighting. detailed face, ...
+k2  ：1girl with green hair, wearing school uniform and vest, is sitting in bookshelf. evening and backlighting. detailed face, ...
+```
+
+- MOSS 负面用官方推荐短串：`nsfw, worst quality, bad anatomy, watermark, jpeg artifact`（18+ 开时去掉 nsfw）
+- K2 负面用短串：`worst quality, low quality, lowres, blurry, bad anatomy, bad hands, extra fingers, watermark, signature, text, logo`
+- 分段翻译模式同样支持 `model`：五段合并后按模型转成自然语言
+- 18+ 开关照常生效；双人画面照常识别（2girls → are sitting）
+
+> 参考：MOSS 官方 user guide 说明 MOSS-Image 支持自然语言 / Tag 串 / JSON Layout 多种输入，默认推荐英文、负面推荐短串；Krea2 同理。
